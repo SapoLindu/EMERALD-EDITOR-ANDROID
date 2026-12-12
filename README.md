@@ -2,7 +2,7 @@
 
 Versão Android (Kotlin + Jetpack Compose) do Emerald Editor.
 
-Etapa atual: tela de abrir projeto pokeemerald + Home com os botões.
+Etapa atual: tela de abrir projeto pokeemerald + Home com os botões + Trainers + Pokémon (lista de espécies e editor da espécie, sem editor de sprite).
 
 ## Como abrir
 1. Android Studio (versão recente) > File > Open > escolha esta pasta.
