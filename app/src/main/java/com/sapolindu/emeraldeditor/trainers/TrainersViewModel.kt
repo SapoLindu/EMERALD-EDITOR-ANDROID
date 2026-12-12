@@ -60,6 +60,8 @@ class TrainersViewModel(app: Application) : AndroidViewModel(app) {
         stop()
         varsReset()
         speechReset()
+        spriteReset()
+        ioText = ""
         draft = null
         message = ""
         blocks = emptyList()
@@ -92,7 +94,7 @@ class TrainersViewModel(app: Application) : AndroidViewModel(app) {
     var encounterNames = listOf<String>(); private set
     var approach = mapOf<String, String>(); private set
     var overrides by mutableStateOf(Overrides()); private set
-    var musicHooked = true; private set
+    var musicHooked by mutableStateOf(true); private set
     var musicStatus by mutableStateOf("")
     private var player: MediaPlayer? = null
 
@@ -104,8 +106,8 @@ class TrainersViewModel(app: Application) : AndroidViewModel(app) {
             .findAll(textAt("src/data/trainer_approach_music.h"))
             .associate { aiNorm(it.groupValues[1]) to it.groupValues[2] }
         overrides = parseOverrides(textAt("src/data/trainer_battle_music.h"))
-        musicHooked = listOf("src/battle_setup.c", "src/pokemon.c", "src/battle_main.c")
-            .any { "trainer_battle_music.h" in textAt(it) }
+        val game = listOf("src/battle_setup.c", "src/pokemon.c", "src/battle_main.c").joinToString("\n") { textAt(it) }
+        musicHooked = ENCOUNTER_GETTER in game && BATTLE_GETTER in game
     }
 
     fun stop() {
@@ -144,22 +146,68 @@ class TrainersViewModel(app: Application) : AndroidViewModel(app) {
     /** Grava na hora as musicas proprias deste trainer (vazio = remove). */
     fun saveMusic(trainer: String, encounter: String, battle: String) {
         run {
-            check(listOf(encounter, battle).all { it.isEmpty() || it in songs }) { "Escolha uma música MUS_ da tabela." }
-            overrides = withContext(Dispatchers.IO) {
-                val dir = find("src/data") ?: error("Pasta src/data não encontrada.")
-                val existing = children(dir)["trainer_battle_music.h"]?.first
-                val old = existing?.let { read(it) }
-                val oldText = old?.let { text(it) }.orEmpty()
-                check(old == null || "AUTO-GERADO" in oldText) { "trainer_battle_music.h não foi gerado pela ferramenta; não vou sobrescrever." }
-                val now = parseOverrides(oldText)
-                fun Map<String, String>.with(v: String) = if (v.isEmpty()) this - trainer else this + (trainer to v)
-                val new = Overrides(now.battle.with(battle), now.encounter.with(encounter))
-                fun create(name: String) = D.getDocumentId(D.createDocument(cr, doc(dir), "application/octet-stream", name)!!)
-                if (old != null && "trainer_battle_music.h.bak" !in children(dir)) write(create("trainer_battle_music.h.bak"), old)
-                write(existing ?: create("trainer_battle_music.h"), formatOverrides(new).toByteArray())
-                new
-            }
+            saveMusicNow(trainer, encounter, battle)
             message = "Músicas próprias salvas em trainer_battle_music.h."
+        }
+    }
+
+    /** Edita battle_setup.c e pokemon.c para o jogo usar trainer_battle_music.h (com .bak). */
+    fun hookMusic() {
+        run {
+            message = "Ligando as músicas no código do jogo…"
+            val done = withContext(Dispatchers.IO) {
+                val src = find("src") ?: error("Pasta src não encontrada.")
+                val data = find("src/data") ?: error("Pasta src/data não encontrada.")
+                val kids = children(src)
+                // pode ja estar ligado em outro .c: nao ligar duas vezes
+                val all = kids.filter { it.key.endsWith(".c") }.values.joinToString("\n") { String(read(it.first)) }
+                val header = children(data)["trainer_battle_music.h"]?.first
+                check(header == null || "AUTO-GERADO" in String(read(header))) {
+                    "trainer_battle_music.h não foi gerado pela ferramenta; não vou ligar."
+                }
+                // primeiro monta tudo; so grava se as duas partes derem certo
+                val changes = listOfNotNull(
+                    if (ENCOUNTER_GETTER in all) null else "battle_setup.c" to ::hookEncounterMusic,
+                    if (BATTLE_GETTER in all) null else "pokemon.c" to ::hookBattleMusic,
+                ).map { (name, hook) ->
+                    val id = kids[name]?.first ?: error("Não achei src/$name.")
+                    val old = read(id)
+                    Triple(name, id to old, hook(text(old)).toByteArray())
+                }
+                // o include quebra a compilacao se o .h ainda nao existir
+                if (header == null) putFile(data, "trainer_battle_music.h", formatOverrides(Overrides()).toByteArray())
+                try {
+                    for ((name, file, new) in changes) {
+                        backupOnce(src, name, file.second)
+                        write(file.first, new)
+                    }
+                } catch (e: Exception) {
+                    changes.forEach { write(it.second.first, it.second.second) }
+                    throw e
+                }
+                changes.map { it.first }
+            }
+            musicHooked = true
+            message = if (done.isEmpty()) "As músicas já estavam ligadas no jogo."
+            else "Músicas ligadas em src/${done.joinToString(" e src/")}. Rode o make no projeto."
+        }
+    }
+
+    private suspend fun saveMusicNow(trainer: String, encounter: String, battle: String) {
+        check(listOf(encounter, battle).all { it.isEmpty() || it in songs }) { "Escolha uma música MUS_ da tabela." }
+        overrides = withContext(Dispatchers.IO) {
+            val dir = find("src/data") ?: error("Pasta src/data não encontrada.")
+            val existing = children(dir)["trainer_battle_music.h"]?.first
+            val old = existing?.let { read(it) }
+            val oldText = old?.let { text(it) }.orEmpty()
+            check(old == null || "AUTO-GERADO" in oldText) { "trainer_battle_music.h não foi gerado pela ferramenta; não vou sobrescrever." }
+            val now = parseOverrides(oldText)
+            fun Map<String, String>.with(v: String) = if (v.isEmpty()) this - trainer else this + (trainer to v)
+            val new = Overrides(now.battle.with(battle), now.encounter.with(encounter))
+            fun create(name: String) = D.getDocumentId(D.createDocument(cr, doc(dir), "application/octet-stream", name)!!)
+            if (old != null && "trainer_battle_music.h.bak" !in children(dir)) write(create("trainer_battle_music.h.bak"), old)
+            write(existing ?: create("trainer_battle_music.h"), formatOverrides(new).toByteArray())
+            new
         }
     }
 
@@ -431,40 +479,40 @@ class TrainersViewModel(app: Application) : AndroidViewModel(app) {
     fun varClipSet(list: List<VarEntry>, from: String) { varClip = list; varClipFrom = from }
 
     /** Valida e grava as variacoes deste trainer (todas as dificuldades) no .json e no .h. */
-    fun varsSave(tid: String) {
-        run {
-            check(varInfo.error.isEmpty()) { varInfo.error }
-            if (!varsDirty(tid)) { message = "Nenhuma alteração nas variações de $tid."; return@run }
-            val names = (varInfo.defined + varInfo.existing).toSet()
-            val work = varWork.getValue(tid)
-            val (nd, rows, warns) = withContext(Dispatchers.IO) {
-                val consts = varConsts()
-                val norm = varValidate(consts, work, names) { monCount(tid, it) }
-                val nd = if (norm.isEmpty()) varDisk - tid else varDisk + (tid to norm)
-                val dir = find("src/data") ?: error("Pasta src/data não encontrada.")
-                val kids = children(dir)
-                val oldH = kids["trainer_var_mons.h"]?.first?.let { read(it) }
-                check(oldH == null || "AUTO-GERADO" in text(oldH)) {
-                    "trainer_var_mons.h existe mas não foi gerado pela ferramenta (sem a marca AUTO-GERADO); não vou sobrescrever."
-                }
-                val warns = mutableListOf<String>()
-                val (hdr, rows) = varGenHeader(consts, nd, warns)
-                val oldJ = kids["trainer_var_mons.json"]?.first?.let { read(it) }
-                oldJ?.let { backupOnce(dir, "trainer_var_mons.json", it) }
-                oldH?.let { backupOnce(dir, "trainer_var_mons.h", it) }
-                putFile(dir, "trainer_var_mons.json", eolLike(oldJ, varDataToJson(nd)).toByteArray())
-                try {
-                    putFile(dir, "trainer_var_mons.h", eolLike(oldH, hdr).toByteArray())
-                } catch (e: Exception) {
-                    if (oldJ != null) putFile(dir, "trainer_var_mons.json", oldJ)
-                    throw e
-                }
-                Triple(nd, rows, warns)
+    fun varsSave(tid: String) { run { saveVars(tid) } }
+
+    private suspend fun saveVars(tid: String) {
+        check(varInfo.error.isEmpty()) { varInfo.error }
+        if (!varsDirty(tid)) { message = "Nenhuma alteração nas variações de $tid."; return }
+        val names = (varInfo.defined + varInfo.existing).toSet()
+        val work = varWork.getValue(tid)
+        val (nd, rows, warns) = withContext(Dispatchers.IO) {
+            val consts = varConsts()
+            val norm = varValidate(consts, work, names) { monCount(tid, it) }
+            val nd = if (norm.isEmpty()) varDisk - tid else varDisk + (tid to norm)
+            val dir = find("src/data") ?: error("Pasta src/data não encontrada.")
+            val kids = children(dir)
+            val oldH = kids["trainer_var_mons.h"]?.first?.let { read(it) }
+            check(oldH == null || "AUTO-GERADO" in text(oldH)) {
+                "trainer_var_mons.h existe mas não foi gerado pela ferramenta (sem a marca AUTO-GERADO); não vou sobrescrever."
             }
-            varDisk = nd
-            varWork = varWork - tid
-            message = "Variações de $tid salvas: $rows no .h" + if (warns.isEmpty()) "" else " (avisos: " + warns.joinToString(" | ") + ")"
+            val warns = mutableListOf<String>()
+            val (hdr, rows) = varGenHeader(consts, nd, warns)
+            val oldJ = kids["trainer_var_mons.json"]?.first?.let { read(it) }
+            oldJ?.let { backupOnce(dir, "trainer_var_mons.json", it) }
+            oldH?.let { backupOnce(dir, "trainer_var_mons.h", it) }
+            putFile(dir, "trainer_var_mons.json", eolLike(oldJ, varDataToJson(nd)).toByteArray())
+            try {
+                putFile(dir, "trainer_var_mons.h", eolLike(oldH, hdr).toByteArray())
+            } catch (e: Exception) {
+                if (oldJ != null) putFile(dir, "trainer_var_mons.json", oldJ)
+                throw e
+            }
+            Triple(nd, rows, warns)
         }
+        varDisk = nd
+        varWork = varWork - tid
+        message = "Variações de $tid salvas: $rows no .h" + if (warns.isEmpty()) "" else " (avisos: " + warns.joinToString(" | ") + ")"
     }
 
     // ---------------- Falas (trainerbattle_* em data/**/*.pory|.inc) ----------------
@@ -612,7 +660,189 @@ class TrainersViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun open(b: Block?) { original = b; draft = b; message = "" }
+    // ---------------- Imagens (importar sprite de frente) ----------------
+    var sprite by mutableStateOf<Sprite?>(null); private set
+    var spriteFile by mutableStateOf(""); private set
+    var spriteName by mutableStateOf("")
+    var spriteResult by mutableStateOf(listOf<String>()); private set
+    var spriteFailed by mutableStateOf(false); private set
+
+    fun spriteClearResult() { spriteResult = emptyList() }
+
+    private fun spriteReset() {
+        sprite = null; spriteFile = ""; spriteName = ""; spriteResult = emptyList()
+    }
+
+    /** Le e confere o PNG escolhido (fora da pasta do projeto). Nada e gravado aqui. */
+    fun spritePick(uri: Uri) {
+        run {
+            val (name, result) = withContext(Dispatchers.IO) {
+                var name = ""
+                cr.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                    if (it.moveToFirst()) name = it.getString(0).orEmpty()
+                }
+                val bytes = cr.openInputStream(uri)!!.use { input ->
+                    // um sprite tem poucos KB; nao carregar arquivo gigante na memoria
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    while (out.size() <= 4_000_000) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                    }
+                    check(out.size() <= 4_000_000) { "Arquivo grande demais para um sprite 64x64." }
+                    out.toByteArray()
+                }
+                name to readSprite(bytes)
+            }
+            sprite = result
+            spriteFile = name
+            spriteName = name.substringBeforeLast('.')
+            spriteResult = emptyList()
+            message = ""
+        }
+    }
+
+    /** Grava o PNG em front_pics e registra o nome no codigo; [use] troca o Pic do trainer aberto. */
+    fun spriteImport(overwrite: Boolean, use: Boolean) {
+        val s = sprite?.takeIf { it.ok } ?: return
+        val name = spriteName.trim()
+        run {
+            try {
+                val (reg, changed, newId) = withContext(Dispatchers.IO) {
+                    spriteNameError(name).let { check(it.isEmpty()) { it } }
+                    val constDir = find("include/constants") ?: error("Pasta include/constants não encontrada.")
+                    val gfxDir = find("src/data/graphics") ?: error("Pasta src/data/graphics não encontrada.")
+                    val picDir = find("graphics/trainers/front_pics") ?: error("Pasta graphics/trainers/front_pics não encontrada.")
+                    val constId = children(constDir)["trainers.h"]?.first ?: error("Não achei include/constants/trainers.h.")
+                    val gfxId = children(gfxDir)["trainers.h"]?.first ?: error("Não achei src/data/graphics/trainers.h.")
+                    val file = "$name.png"
+                    val picId = children(picDir)[file]?.first
+                    val oldConst = read(constId)
+                    val oldGfx = read(gfxId)
+                    val oldPic = picId?.let { read(it) }
+                    // tudo e conferido antes de gravar qualquer coisa
+                    val reg = registerSprite(text(oldConst), text(oldGfx), name, overwrite, picId != null)
+                    val newConst = reg.constants.toByteArray()
+                    val newGfx = reg.graphics.toByteArray()
+                    try {
+                        oldPic?.let { backupOnce(picDir, file, it) }
+                        putFile(picDir, file, spritePng(s))
+                        if (!newConst.contentEquals(oldConst)) {
+                            backupOnce(constDir, "trainers.h", oldConst)
+                            write(constId, newConst)
+                        }
+                        if (!newGfx.contentEquals(oldGfx)) {
+                            backupOnce(gfxDir, "trainers.h", oldGfx)
+                            write(gfxId, newGfx)
+                        }
+                    } catch (e: Exception) {
+                        write(constId, oldConst)
+                        write(gfxId, oldGfx)
+                        oldPic?.let { putFile(picDir, file, it) }
+                        throw e
+                    }
+                    val changed = !newConst.contentEquals(oldConst) || !newGfx.contentEquals(oldGfx)
+                    Triple(reg, changed, children(picDir).getValue(file).first)
+                }
+                // atualiza a lista e o preview do campo Pic sem recarregar o projeto
+                val title = name.split('_').joinToString(" ") { it.replaceFirstChar(Char::uppercase) }
+                pics = pics + ("front/${norm(name)}" to newId)
+                lists = lists + ("front" to (lists["front"].orEmpty() + title).distinct().sorted())
+                val log = mutableListOf(
+                    "TRAINER_PIC_${name.uppercase()} importado: graphics/trainers/front_pics/$name.png" +
+                        if (changed) " e registrado no código." else " (já estava registrado).",
+                )
+                reg.warning?.let { log += it }
+                val d = draft
+                if (use && d != null && !d.locked) {
+                    draft = d.copy(parts = listOf(d.parts[0].set("Pic", title)) + d.parts.drop(1))
+                    log += "Pic de ${d.id} trocado. Toque em Salvar (no topo) para gravar no .party."
+                }
+                log += "Rode o make no projeto para o jogo usar o sprite."
+                spriteFailed = false
+                spriteResult = log
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                spriteFailed = true
+                spriteResult = listOf(e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
+
+    // ---------------- Import/Export (Showdown) ----------------
+    var ioText by mutableStateOf("")
+    var ioLevel by mutableStateOf("50")
+    var ioAppend by mutableStateOf(false)
+
+    fun ioOpen(uri: Uri) {
+        run {
+            ioText = withContext(Dispatchers.IO) {
+                val out = java.io.ByteArrayOutputStream()
+                cr.openInputStream(uri)!!.use { input ->
+                    val buf = ByteArray(8192)
+                    while (out.size() <= 500_000) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                    }
+                }
+                check(out.size() <= 500_000) { "Arquivo grande demais para um time." }
+                String(out.toByteArray()).removePrefix("\uFEFF")
+            }
+            message = ""
+        }
+    }
+
+    /** Poe o time do texto no trainer aberto (so na memoria). Devolve true se entrou alguem. */
+    fun ioImport(): Boolean {
+        val d = draft ?: return false
+        val known = lists["species"].orEmpty().mapTo(HashSet()) { speciesConst(it) }
+        val result = parseShowdown(ioText, known, (ioLevel.toIntOrNull() ?: 50).coerceIn(1, 100))
+        val notes = result.notes.toMutableList()
+        fun extra() = if (notes.isEmpty()) "" else " (" + notes.joinToString("; ") + ")"
+        if (result.team.isEmpty()) {
+            message = "Nenhum Pokémon válido encontrado no texto." + extra()
+            return false
+        }
+        val keep = if (ioAppend) d.parts.drop(1) else emptyList()
+        val room = 6 - keep.size
+        if (room <= 0) {
+            message = "O time já tem 6 Pokémon: nada foi adicionado."
+            return false
+        }
+        val added = result.team.take(room)
+        if (result.team.size > room) notes += "limite de 6: ${result.team.size - room} Pokémon não entraram"
+        draft = d.copy(parts = listOf(d.parts[0]) + keep + added)
+        message = "${added.size} Pokémon importado(s). Fica na memória: ainda não salvou o .party." + extra()
+        return true
+    }
+
+    fun open(b: Block?) { original = b; draft = b; message = ""; spriteResult = emptyList() }
+
+    /** Grava o texto novo do .party com .bak (antes da 1a edicao) e .prev (antes desta); desfaz se a releitura nao conferir. */
+    private fun writeParty(file: String, change: (String) -> String): List<Block> {
+        val dir = find("src/data") ?: error("Pasta src/data não encontrada.")
+        val id = children(dir)[file]?.first ?: error("Não achei src/data/$file.")
+        val old = read(id)
+        val new = change(text(old)).toByteArray()
+        for (suffix in listOf("bak", "prev")) {
+            val name = "$file.$suffix"
+            val existing = children(dir)[name]?.first
+            if (suffix == "bak" && existing != null) continue
+            val target = existing ?: D.getDocumentId(D.createDocument(cr, doc(dir), "application/octet-stream", name)!!)
+            write(target, old)
+        }
+        try {
+            write(id, new)
+            check(read(id).contentEquals(new)) { "A releitura não conferiu." }
+        } catch (e: Exception) {
+            write(id, old)
+            throw e
+        }
+        return parseParty(file, text(new))
+    }
 
     fun save() {
         val edited = draft ?: return
@@ -621,33 +851,204 @@ class TrainersViewModel(app: Application) : AndroidViewModel(app) {
             if (i == 0 || p in before) p else finishMon(p, levelUp.forSpecies(p.head.species).orEmpty())
         })
         run {
-            val fresh = withContext(Dispatchers.IO) {
-                val dir = find("src/data")!!
-                val id = children(dir)[d.file]!!.first
-                val old = read(id)
-                val new = applyBlock(text(old), d).toByteArray()
-                // .bak = estado antes da primeira edicao; .prev = antes desta
-                for (suffix in listOf("bak", "prev")) {
-                    val name = "${d.file}.$suffix"
-                    val existing = children(dir)[name]?.first
-                    if (suffix == "bak" && existing != null) continue
-                    val target = existing ?: D.getDocumentId(
-                        D.createDocument(cr, doc(dir), "application/octet-stream", name)!!
-                    )
-                    write(target, old)
-                }
-                try {
-                    write(id, new)
-                    check(read(id).contentEquals(new)) { "A releitura não conferiu." }
-                } catch (e: Exception) {
-                    write(id, old)
-                    throw e
-                }
-                parseParty(d.file, text(new))
-            }
+            // salvar o Medio leva Name, Class, Pic etc. junto para Facil e Dificil (como o desktop)
+            val fresh = withContext(Dispatchers.IO) { writeParty(d.file) { t -> syncShared(applyBlock(t, d), d.file, d) } }
             blocks = blocks.filter { it.file != d.file } + fresh
             open(fresh[d.pos])
             message = "Salvo."
+        }
+    }
+
+    // ---------------- Novo, duplicar, excluir e dificuldades ----------------
+    /** Estado de opponents.h para validar o ID no dialogo (null = ainda lendo). */
+    var opp by mutableStateOf<OppInfo?>(null); private set
+
+    private class OppFiles(val dirId: String, val docId: String, val bytes: ByteArray, val all: String)
+
+    private fun oppFiles(): OppFiles {
+        val dirId = find("include/constants") ?: error("Pasta include/constants não encontrada.")
+        val kids = children(dirId)
+        val docId = kids["opponents.h"]?.first ?: error("Não achei include/constants/opponents.h.")
+        val all = kids.filter { (n, c) -> !c.second && n.startsWith("opponents") && n.endsWith(".h") }
+            .values.joinToString("\n") { String(read(it.first)) }
+        return OppFiles(dirId, docId, read(docId), all)
+    }
+
+    fun loadOpp() {
+        opp = null
+        run {
+            opp = try {
+                withContext(Dispatchers.IO) { oppFiles().let { readOpponents(text(it.bytes), it.all) } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                OppInfo(error = e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
+
+    /** Id da copia sugerido para o dialogo (null enquanto opponents.h nao foi lido). */
+    fun dupSuggestion(from: String): String? {
+        val o = opp?.takeIf { it.ok } ?: return null
+        val ids = blocks.mapTo(HashSet()) { it.id }
+        return suggestDupId(from) { c -> c in ids || c in o.alias || (c in o.anyName && c !in o.nums) }
+    }
+
+    fun existingIds(): Set<String> = blocks.mapTo(HashSet()) { it.id }
+
+    /** Cria o trainer (do zero ou copiando todas as dificuldades de [dupFrom]) e abre ele. */
+    fun createTrainer(id: String, dupFrom: String?) {
+        run {
+            val (fresh, file, summary) = withContext(Dispatchers.IO) {
+                val src = if (dupFrom == null) emptyList() else blocks.filter { it.id == dupFrom }.sortedBy { it.pos }
+                if (dupFrom != null) {
+                    check(src.any { it.difficulty() == "Normal" }) { "$dupFrom não tem bloco Médio. Nada foi criado." }
+                    check(src.none { it.locked }) { "$dupFrom tem comentário ou #if no bloco: duplique direto no .party. Nada foi criado." }
+                }
+                val file = src.firstOrNull()?.file ?: "trainers.party"
+                val o = oppFiles()
+                val oldOpp = text(o.bytes)
+                val info = readOpponents(oldOpp, o.all)
+                check(info.ok) { info.error }
+                val chk = checkNewId(id, info, blocks.mapTo(HashSet()) { it.id })
+                check(chk.ok) { chk.text }
+                val news = if (dupFrom == null) {
+                    val classes = lists["classes"].orEmpty()
+                    val pics = lists["front"].orEmpty()
+                    val cls = if (classes.isEmpty() || "Pkmn Trainer 1" in classes) "Pkmn Trainer 1" else classes.first()
+                    val pic = if (pics.isEmpty() || "Hiker" in pics) "Hiker" else pics.first()
+                    listOf(newTrainerBlock(id, cls, pic))
+                } else src.map { it.copyTo(id) }
+                val (newOpp, summary) = registerConst(oldOpp, id, info)
+                val changed = newOpp != oldOpp
+                if (changed) {
+                    backupOnce(o.dirId, "opponents.h", o.bytes)
+                    write(o.docId, newOpp.toByteArray())
+                }
+                val fresh = try {
+                    writeParty(file) { insertBlocks(it, null, news) }
+                } catch (e: Exception) {
+                    // nao deixa constante orfa se o bloco nao gravou
+                    if (changed) runCatching { write(o.docId, o.bytes) }
+                    throw IllegalStateException("Nada foi criado: ${e.message ?: e.javaClass.simpleName}")
+                }
+                Triple(fresh, file, summary)
+            }
+            blocks = blocks.filter { it.file != file } + fresh
+            open(fresh.first { it.id == id && it.difficulty() == "Normal" })
+            message = if (dupFrom == null) {
+                "$id criado em src/data/$file ($summary). Troque Name, Class e Pic na aba Geral e salve; o Pic inicial é só um espaço reservado."
+            } else {
+                "$id criado como cópia de $dupFrom ($summary). Troque o Name se precisar e salve."
+            }
+        }
+    }
+
+    /** Vai para o time de outra dificuldade do mesmo trainer (so com o rascunho salvo). */
+    fun switchDifficulty(diff: String) {
+        val d = original ?: return
+        blocks.firstOrNull { it.id == d.id && it.file == d.file && it.difficulty() == diff }?.let { open(it) }
+    }
+
+    /** Cria Facil ou Dificil copiando o Medio; grava na hora. */
+    fun addDifficulty(diff: String) {
+        val d = original ?: return
+        run {
+            val kin = blocks.filter { it.id == d.id && it.file == d.file }
+            val normal = kin.firstOrNull { it.difficulty() == "Normal" } ?: error("${d.id} não tem bloco Médio para copiar.")
+            check(kin.none { it.difficulty() == diff }) { "${diffLabel(diff)} já existe." }
+            check(kin.none { it.locked }) { "${d.id} tem comentário ou #if no meio do bloco: edite a dificuldade direto no .party." }
+            val anchor = kin.maxByOrNull { it.pos }!!
+            val fresh = withContext(Dispatchers.IO) {
+                writeParty(d.file) { insertBlocks(it, anchor, listOf(normal.asDifficulty(diff))) }
+            }
+            blocks = blocks.filter { it.file != d.file } + fresh
+            open(fresh.first { it.id == d.id && it.difficulty() == diff })
+            message = "${diffLabel(diff)} criada copiando o Médio. Edite o time e salve."
+        }
+    }
+
+    /** Tira o bloco da dificuldade aberta (Facil ou Dificil) do .party; grava na hora. */
+    fun removeDifficulty() {
+        val d = original ?: return
+        run {
+            check(d.difficulty() != "Normal") { "O Médio não pode ser removido." }
+            check(!d.locked) { "${d.id} tem comentário ou #if no bloco: edite direto no .party." }
+            val fresh = withContext(Dispatchers.IO) { writeParty(d.file) { removeBlocks(it, listOf(d)) } }
+            blocks = blocks.filter { it.file != d.file } + fresh
+            open(fresh.first { it.id == d.id && it.difficulty() == "Normal" })
+            message = "${diffLabel(d.difficulty())} removida do .party."
+        }
+    }
+
+    /** Scripts (data/) e codigo (src/, src/data/) que ainda citam o trainer. */
+    private suspend fun findRefs(tid: String): List<String> {
+        val rx = Regex("(?<![A-Za-z0-9_])${Regex.escape(tid)}(?![A-Za-z0-9_])")
+        @OptIn(ExperimentalCoroutinesApi::class)
+        val io = Dispatchers.IO.limitedParallelism(8)
+        val out = sortedSetOf<String>()
+        val files = withContext(io) { walkData(io) }
+        for (chunk in files.chunked(40)) {
+            coroutineScope {
+                chunk.map { e -> async(io) { if (rx.containsMatchIn(String(read(e.id)))) e.path else null } }.awaitAll()
+            }.forEach { if (it != null) out += it }
+        }
+        withContext(Dispatchers.IO) {
+            val generated = setOf("trainer_var_mons.h", "trainer_battle_music.h")
+            for (dir in listOf("src", "src/data")) {
+                val dirId = find(dir) ?: continue
+                for ((n, node) in children(dirId)) {
+                    if (node.second || n in generated || !(n.endsWith(".c") || n.endsWith(".h"))) continue
+                    if (rx.containsMatchIn(String(read(node.first)))) out += "$dir/$n"
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    /**
+     * Exclui o trainer: tira todos os blocos do .party e o #define de opponents.h (o numero vira slot livre).
+     * Recusa se algum script ou arquivo de codigo ainda usa o ID; variacoes e musica propria saem junto.
+     */
+    fun deleteTrainer(tid: String) {
+        val mine = blocks.filter { it.id == tid }
+        if (mine.isEmpty()) return
+        run {
+            check(mine.none { it.locked }) { "$tid tem comentário ou #if no bloco: exclua direto no .party." }
+            message = "Procurando usos de $tid nos scripts…"
+            val refs = findRefs(tid)
+            check(refs.isEmpty()) {
+                "Não excluí: $tid ainda é usado em " + refs.take(6).joinToString(", ") +
+                    (if (refs.size > 6) " e mais ${refs.size - 6}" else "") + ". Tire essas chamadas antes."
+            }
+            // le e confere opponents.h antes de mexer em qualquer coisa
+            val (o, newOpp, oldOpp) = withContext(Dispatchers.IO) {
+                val o = oppFiles()
+                val old = text(o.bytes)
+                val info = readOpponents(old, o.all)
+                check(info.ok) { info.error }
+                Triple(o, unregisterConst(old, tid, info), old)
+            }
+            if (!varInfo.tried) loadVars()
+            if (varDisk[tid] != null) {
+                varWork = varWork + (tid to emptyMap<String, List<VarEntry>>())
+                saveVars(tid)
+            }
+            if (tid in overrides.battle || tid in overrides.encounter) saveMusicNow(tid, "", "")
+            for ((file, bs) in mine.groupBy { it.file }) {
+                val fresh = withContext(Dispatchers.IO) { writeParty(file) { removeBlocks(it, bs) } }
+                blocks = blocks.filter { it.file != file } + fresh
+            }
+            if (newOpp != oldOpp) {
+                withContext(Dispatchers.IO) {
+                    backupOnce(o.dirId, "opponents.h", o.bytes)
+                    write(o.docId, newOpp.toByteArray())
+                }
+            }
+            speechDiscard(tid)
+            varDiscard(tid)
+            open(null)
+            message = "$tid excluído (.party, opponents.h, variações e música própria). O slot ficou livre para o próximo trainer."
         }
     }
 }

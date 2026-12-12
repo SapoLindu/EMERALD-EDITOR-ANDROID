@@ -58,11 +58,71 @@ fun applyBlock(text: String, b: Block): String {
     check(s != null && s.id == b.id && lines.subList(s.start, s.end) == b.raw) {
         "O arquivo mudou fora do app. Toque em Recarregar."
     }
-    val body = listOf(b.raw[0]) + b.parts.flatMapIndexed { i, p ->
-        (if (i == 0) emptyList() else listOf("")) + p.map { it.trimEnd() }
-    }
-    val out = (lines.subList(0, s.start) + body + lines.subList(s.end, lines.size)).joinToString("\n")
+    val out = (lines.subList(0, s.start) + blockText(b) + lines.subList(s.end, lines.size)).joinToString("\n")
     return if ("\r\n" in text) out.replace("\n", "\r\n") else out
+}
+
+/** As linhas do bloco como vao para o arquivo: cabecalho, dados do trainer e um Pokemon por paragrafo. */
+fun blockText(b: Block): List<String> = listOf(b.raw[0]) + b.parts.flatMapIndexed { i, p ->
+    (if (i == 0) emptyList() else listOf("")) + p.map { it.trimEnd() }
+}
+
+private const val CHANGED = "O arquivo mudou fora do app. Toque em Recarregar."
+
+/** Insere blocos novos logo depois de [anchor]; sem ancora, no fim do arquivo. */
+fun insertBlocks(text: String, anchor: Block?, news: List<Block>): String {
+    val lines = text.replace("\r\n", "\n").split("\n").toMutableList()
+    var add = news.flatMap { listOf("") + blockText(it) }
+    if (anchor != null) {
+        val s = spans(lines).getOrNull(anchor.pos)
+        check(s != null && s.id == anchor.id && lines.subList(s.start, s.end) == anchor.raw) { CHANGED }
+        lines.addAll(s.end, add)
+    } else {
+        while (lines.isNotEmpty() && lines.last().isBlank()) lines.removeAt(lines.lastIndex)
+        if (lines.isEmpty()) add = add.drop(1)
+        lines.addAll(add)
+        lines.add("")
+    }
+    val out = lines.joinToString("\n")
+    return if ("\r\n" in text) out.replace("\n", "\r\n") else out
+}
+
+/** Remove esses blocos (e a linha em branco que os separava do proximo). Falha se o arquivo mudou. */
+fun removeBlocks(text: String, bs: List<Block>): String {
+    val lines = text.replace("\r\n", "\n").split("\n")
+    val all = spans(lines)
+    val out = lines.toMutableList()
+    for (b in bs.sortedByDescending { it.pos }) {
+        val s = all.getOrNull(b.pos)
+        check(s != null && s.id == b.id && lines.subList(s.start, s.end) == b.raw) { CHANGED }
+        var k = s.end
+        while (k < out.size && out[k].isBlank()) k++
+        // so leva os brancos se ainda vem conteudo depois (nao come a quebra final do arquivo)
+        out.subList(s.start, if (k < out.size) k else s.end).clear()
+    }
+    val res = out.joinToString("\n")
+    return if ("\r\n" in text) res.replace("\n", "\r\n") else res
+}
+
+/** Campos que Facil e Dificil herdam do Medio (iguais ao desktop). */
+val SHARED_KEYS = listOf(
+    "Name", "Class", "Pic", "Back Pic", "Gender", "Music", "Battle Type",
+    "Double Battle", "Mugshot", "Starting Status", "Multi Party",
+)
+
+/** Depois de gravar o Medio, copia os campos compartilhados para as outras dificuldades do mesmo trainer. */
+fun syncShared(text: String, file: String, saved: Block): String {
+    if (saved.difficulty() != "Normal") return text
+    var out = text
+    val others = parseParty(file, text).filter { it.id == saved.id && it.difficulty() != "Normal" && !it.locked }
+    for (o in others) {
+        var h = o.parts[0]
+        for (k in SHARED_KEYS) h = h.set(k, saved.parts[0].get(k))
+        if (h == o.parts[0]) continue
+        val cur = parseParty(file, out).first { it.id == o.id && it.difficulty() == o.difficulty() }
+        out = applyBlock(out, cur.copy(parts = listOf(h) + cur.parts.drop(1)))
+    }
+    return out
 }
 
 private fun List<String>.keyIndex(k: String) = indexOfFirst { it.startsWith("$k:", ignoreCase = true) }

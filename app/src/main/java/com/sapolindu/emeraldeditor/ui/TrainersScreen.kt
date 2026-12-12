@@ -20,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sapolindu.emeraldeditor.trainers.*
@@ -29,6 +30,8 @@ fun TrainersScreen(uri: Uri, onExit: () -> Unit, vm: TrainersViewModel = viewMod
     LaunchedEffect(uri) { if (vm.draft == null) vm.load(uri) }
     var query by remember { mutableStateOf("") }
     var discard by remember { mutableStateOf(false) }
+    // "new" | "dup" | "del" | "rmdiff"
+    var dialog by remember { mutableStateOf("") }
     val d = vm.draft
     val dirty = d != vm.original
     // variacoes ficam em outros arquivos e tem o proprio botao de salvar, mas sair com elas pendentes tambem pergunta
@@ -48,41 +51,112 @@ fun TrainersScreen(uri: Uri, onExit: () -> Unit, vm: TrainersViewModel = viewMod
     )
 
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) {
-        Row {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(back) { Text("← Voltar") }
             Spacer(Modifier.weight(1f))
-            if (d == null) TextButton({ vm.reload() }, enabled = !vm.busy) { Text("Recarregar") }
-            else TextButton({ vm.save() }, enabled = dirty && !vm.busy && !d.locked) { Text("Salvar") }
+            if (d == null) {
+                TextButton({ dialog = "new" }, enabled = !vm.busy) { Text("+ Novo") }
+                TextButton({ vm.reload() }, enabled = !vm.busy) { Text("Recarregar") }
+            } else {
+                // copiar e excluir mexem em varios arquivos: so com tudo salvo
+                val clean = !dirty && !varsDirty && !speechDirty && !vm.busy
+                TextButton({ dialog = "dup" }, enabled = clean) { Text("Duplicar") }
+                TextButton({ dialog = "del" }, enabled = clean) {
+                    Text("Excluir", color = if (clean) MaterialTheme.colorScheme.error else Color.Unspecified)
+                }
+                TextButton({ vm.save() }, enabled = dirty && !vm.busy && !d.locked) { Text("Salvar") }
+            }
         }
         if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (vm.message.isNotEmpty()) Text(vm.message, color = MaterialTheme.colorScheme.primary)
 
         if (d == null) {
             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Buscar trainer") })
-            val shown = vm.blocks.filter { b ->
+            // um item por trainer (o Medio, ou o primeiro bloco); as outras dificuldades abrem la dentro
+            val groups = vm.blocks.groupBy { it.id }.values
+            val shown = groups.map { g -> g.firstOrNull { it.difficulty() == "Normal" } ?: g.first() }.filter { b ->
                 query.isBlank() || listOf(b.id, b.parts[0].get("Name"), b.parts[0].get("Class"))
                     .any { it.contains(query.trim(), ignoreCase = true) }
             }
             LazyColumn {
-                items(shown) { b ->
+                items(shown, key = { it.id }) { b ->
                     val h = b.parts[0]
+                    val diffs = groups.first { it.first().id == b.id }.map { diffLabel(it.difficulty()) }
                     ListItem(
                         headlineContent = { Text("${h.get("Name")} · ${h.get("Class")}") },
-                        supportingContent = { Text("${b.id} ${h.get("Difficulty")} · ${b.parts.size - 1} Pokémon") },
+                        supportingContent = { Text("${b.id} · ${b.parts.size - 1} Pokémon · ${diffs.joinToString("/")}") },
                         modifier = Modifier.clickable { vm.open(b) },
                     )
                 }
             }
         } else {
-            Editor(vm, d)
+            Editor(vm, d, dirty) { dialog = it }
         }
     }
+
+    when (dialog) {
+        "new" -> NewTrainerDialog(vm, null) { dialog = "" }
+        "dup" -> d?.let { NewTrainerDialog(vm, it.id) { dialog = "" } }
+        "del" -> d?.let {
+            AlertDialog(
+                onDismissRequest = { dialog = "" },
+                title = { Text("Excluir ${it.id}?") },
+                text = {
+                    Text(
+                        "Remove todos os blocos (Fácil, Médio e Difícil) do .party, o #define de opponents.h " +
+                            "(o número vira slot livre) e as variações e música própria deste trainer.\n\n" +
+                            "Antes eu confiro se algum script ou arquivo do projeto ainda usa o ID; se usar, não excluo."
+                    )
+                },
+                confirmButton = { TextButton({ dialog = ""; vm.deleteTrainer(it.id) }) { Text("Excluir") } },
+                dismissButton = { TextButton({ dialog = "" }) { Text("Cancelar") } },
+            )
+        }
+        "rmdiff" -> d?.let {
+            AlertDialog(
+                onDismissRequest = { dialog = "" },
+                title = { Text("Remover ${diffLabel(it.difficulty())}?") },
+                text = { Text("O time dessa dificuldade sai do .party agora. O Médio continua como está.") },
+                confirmButton = { TextButton({ dialog = ""; vm.removeDifficulty() }) { Text("Remover") } },
+                dismissButton = { TextButton({ dialog = "" }) { Text("Cancelar") } },
+            )
+        }
+    }
+}
+
+@Composable
+private fun NewTrainerDialog(vm: TrainersViewModel, dupFrom: String?, onDismiss: () -> Unit) {
+    LaunchedEffect(Unit) { vm.loadOpp() }
+    var id by remember { mutableStateOf(if (dupFrom == null) "TRAINER_" else "") }
+    var touched by remember { mutableStateOf(false) }
+    val suggestion = dupFrom?.let { vm.dupSuggestion(it) }
+    LaunchedEffect(suggestion) { if (suggestion != null && !touched) id = suggestion }
+    val check = checkNewId(id.trim(), vm.opp, vm.existingIds())
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (dupFrom == null) "Novo trainer" else "Duplicar $dupFrom") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    id, { id = it.uppercase(); touched = true }, Modifier.fillMaxWidth(),
+                    label = { Text("ID (ex: TRAINER_FOO_1)") }, singleLine = true,
+                )
+                Text(check.text, color = if (check.ok) Color(0xFF43A047) else MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = {
+            TextButton({ onDismiss(); vm.createTrainer(id.trim(), dupFrom) }, enabled = check.ok && !vm.busy) {
+                Text(if (dupFrom == null) "Criar" else "Duplicar")
+            }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("Cancelar") } },
+    )
 }
 
 private val TABS = listOf("Geral", "Time", "IA", "Música", "Variações", "Falas", "Imagens", "Import/Export")
 
 @Composable
-private fun Editor(vm: TrainersViewModel, d: Block) {
+private fun Editor(vm: TrainersViewModel, d: Block, dirty: Boolean, openDialog: (String) -> Unit) {
     fun part(i: Int, p: List<String>) {
         vm.draft = d.copy(parts = d.parts.toMutableList().also { it[i] = p })
     }
@@ -92,6 +166,27 @@ private fun Editor(vm: TrainersViewModel, d: Block) {
     var tab by rememberSaveable { mutableStateOf(0) }
 
     Text(d.id + if (d.locked) " (somente leitura: comentário ou #if)" else "")
+    // dificuldades: tocar numa que existe abre o time dela; "+" cria copiando o Medio
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val kin = vm.blocks.filter { it.id == d.id && it.file == d.file }
+        val blocked = "Salve ou descarte as alterações antes de trocar de dificuldade."
+        for (diff in listOf("Easy", "Normal", "Hard")) {
+            val has = kin.any { it.difficulty() == diff }
+            FilterChip(
+                selected = d.difficulty() == diff,
+                onClick = {
+                    if (dirty || vm.busy) vm.message = blocked
+                    else if (has) vm.switchDifficulty(diff) else vm.addDifficulty(diff)
+                },
+                label = { Text(if (has) diffLabel(diff) else "+ ${diffLabel(diff)}") },
+            )
+        }
+        if (d.difficulty() != "Normal") TextButton({ openDialog("rmdiff") }, enabled = !dirty && !vm.busy) { Text("Remover ${diffLabel(d.difficulty())}") }
+    }
     ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
         TABS.forEachIndexed { i, t -> Tab(tab == i, { tab = i }, text = { Text(t) }) }
     }
@@ -102,7 +197,8 @@ private fun Editor(vm: TrainersViewModel, d: Block) {
         3 -> MusicTab(vm, d.id, h.get("Music")) { set("Music", it) }
         4 -> VariationsTab(vm, d)
         5 -> SpeechTab(vm, d.id)
-        else -> Text("Em breve.", Modifier.padding(16.dp))
+        6 -> ImagesTab(vm, d)
+        else -> ImportExportTab(vm, d) { tab = 1 }
     }
 }
 

@@ -17,6 +17,7 @@ import com.sapolindu.emeraldeditor.trainers.aiNorm
 internal fun MusicTab(vm: TrainersViewModel, trainer: String, group: String, onGroup: (String) -> Unit) {
     val savedEncounter = vm.overrides.encounter[trainer].orEmpty()
     val savedBattle = vm.overrides.battle[trainer].orEmpty()
+    var confirmHook by remember { mutableStateOf(false) }
     var encounter by remember(trainer, savedEncounter) { mutableStateOf(savedEncounter) }
     var battle by remember(trainer, savedBattle) { mutableStateOf(savedBattle) }
     var otherEncounter by remember(trainer) { mutableStateOf(savedEncounter.isNotEmpty()) }
@@ -49,9 +50,19 @@ internal fun MusicTab(vm: TrainersViewModel, trainer: String, group: String, onG
         }
 
         HorizontalDivider()
-        if (!vm.musicHooked) Text(
-            "Não achei trainer_battle_music.h incluído no código do jogo. Sem essa ligação, as músicas próprias não tocam no jogo.",
-            color = MaterialTheme.colorScheme.error,
+        if (!vm.musicHooked) {
+            Text(
+                "O código do jogo ainda não usa o trainer_battle_music.h. Sem essa ligação, as músicas próprias não tocam no jogo.",
+                color = MaterialTheme.colorScheme.error,
+            )
+            Button({ confirmHook = true }, enabled = !vm.busy) { Text("Ligar no jogo") }
+        }
+        if (confirmHook) AlertDialog(
+            onDismissRequest = { confirmHook = false },
+            title = { Text("Ligar as músicas no jogo?") },
+            text = { Text("Vou editar src/battle_setup.c e src/pokemon.c do seu projeto (cria .bak antes).") },
+            confirmButton = { TextButton({ confirmHook = false; vm.hookMusic() }) { Text("Ligar") } },
+            dismissButton = { TextButton({ confirmHook = false }) { Text("Cancelar") } },
         )
         Button(
             { vm.saveMusic(trainer, encounter, battle) },
