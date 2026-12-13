@@ -36,9 +36,9 @@ internal fun ImagesTab(vm: TrainersViewModel, d: Block) {
     var overwrite by remember { mutableStateOf(false) }
     val sprite = vm.sprite
 
-    Row(Modifier.fillMaxSize().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+    Panes { narrow, fill ->
         Column(
-            Modifier.width(200.dp).verticalScroll(rememberScrollState()),
+            if (narrow) fill else Modifier.width(200.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -47,7 +47,7 @@ internal fun ImagesTab(vm: TrainersViewModel, d: Block) {
             Text(vm.spriteFile.ifEmpty { "Nenhuma imagem selecionada." }, style = MaterialTheme.typography.bodySmall)
         }
         Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).imePadding(),
+            if (narrow) fill else fill.verticalScroll(rememberScrollState()).imePadding(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
@@ -63,7 +63,7 @@ internal fun ImagesTab(vm: TrainersViewModel, d: Block) {
                 vm.spriteName, { vm.spriteName = it; vm.spriteClearResult() }, Modifier.fillMaxWidth(),
                 label = { Text("Nome (ex: rival_novo)") }, singleLine = true,
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Column {
                 Check("Usar no trainer selecionado", use && !d.locked, !d.locked) { use = it }
                 Spacer(Modifier.width(16.dp))
                 Check("Sobrescrever se existir", overwrite, true) { overwrite = it }

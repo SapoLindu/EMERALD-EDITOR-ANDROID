@@ -18,9 +18,9 @@ import kotlinx.coroutines.*
 import java.io.*
 import java.util.zip.*
 
-private class Png(val w: Int, val h: Int, val px: IntArray, val pal: IntArray)
+internal class Png(val w: Int, val h: Int, val px: IntArray, val pal: IntArray)
 
-private fun decodePng(b: ByteArray): Png {
+internal fun decodePng(b: ByteArray): Png {
     val d = DataInputStream(b.inputStream()); d.readLong()
     var w = 0; var h = 0; var depth = 0; var pal = IntArray(0)
     val z = ByteArrayOutputStream()
@@ -98,6 +98,8 @@ fun SpritesTab(vm: SpeciesViewModel, d: Species, onBack: () -> Unit) {
     var shiny by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf("") }
     var version by remember { mutableIntStateOf(0) }
+    var loading by remember { mutableStateOf(true) }
+    var editingOw by remember { mutableStateOf(false) }
     var target by remember { mutableStateOf("") }
     val canEdit = d.locked.isEmpty()
 
@@ -118,28 +120,54 @@ fun SpritesTab(vm: SpeciesViewModel, d: Species, onBack: () -> Unit) {
                 val b = findBlock(lines, d.id) ?: error("Bloco da espécie não encontrado.")
                 block = lines.subList(b.s, b.e + 1)
                 val gfx = vm.textAt("src/data/graphics/pokemon.h")
-                val p = linkedMapOf<String, String>()
-                for ((k, field) in listOf("front" to "frontPic", "back" to "backPic", "normal" to "palette", "shiny" to "shinyPalette", "icon" to "iconSprite")) {
-                    val sym = raw(field) ?: continue
-                    val all = Regex("\\b$sym\\[\\]\\s*=\\s*INC\\w+\\(\\s*\"([^\"]+)\"").findAll(gfx).map { it.groupValues[1] }.toList()
-                    val gba = on(if (k == "icon") "P_GBA_STYLE_SPECIES_ICONS" else "P_GBA_STYLE_SPECIES_GFX")
-                    (all.firstOrNull { it.contains("_gba") == gba } ?: all.firstOrNull())?.let { p[k] = it }
+                // pasta da espécie, da mais específica (forma) para a base
+                val words = d.id.removePrefix("SPECIES_").lowercase().split('_')
+                val folders = mutableListOf<String>()
+                var dir = "graphics/pokemon"
+                var i = 0
+                while (i < words.size) {
+                    val end = (words.size downTo i + 1).firstOrNull { vm.findCached("$dir/" + words.subList(i, it).joinToString("_")) != null } ?: break
+                    dir += "/" + words.subList(i, end).joinToString("_")
+                    folders.add(0, dir)
+                    i = end
                 }
-                p["front"]?.substringBeforeLast('/')?.let { dir ->
-                    p["ow"] = "$dir/overworld.png"; p["owNormal"] = "$dir/overworld_normal.pal"
-                    p["owShiny"] = "$dir/overworld_shiny.pal"; p["foot"] = "$dir/footprint.png"
+                val front = raw("frontPic")
+                val suffix = front?.substringAfter('_')
+                val wanted = listOf(
+                    Triple("front", front, listOf("anim_front.png", "front.png")),
+                    Triple("back", raw("backPic"), listOf("back.png")),
+                    Triple("normal", raw("palette") ?: suffix?.let { "gMonPalette_$it" }, listOf("normal.pal")),
+                    Triple("shiny", raw("shinyPalette") ?: suffix?.let { "gMonShinyPalette_$it" }, listOf("shiny.pal")),
+                    Triple("icon", raw("iconSprite"), listOf("icon.png")),
+                    Triple("ow", null, listOf("overworld.png")),
+                    Triple("owNormal", null, listOf("overworld_normal.pal")),
+                    Triple("owShiny", null, listOf("overworld_shiny.pal")),
+                    Triple("foot", null, listOf("footprint.png")),
+                )
+                val p = linkedMapOf<String, String>()
+                for ((k, sym, names) in wanted) {
+                    val ext = names[0].substringAfterLast('.')
+                    val all = if (sym == null) emptyList() else
+                        Regex("\\b$sym\\[\\]\\s*=\\s*INC\\w+\\(\\s*\"([^\"]+)\"").findAll(gfx).map { it.groupValues[1] }.toList()
+                    val gba = on(if (k == "icon") "P_GBA_STYLE_SPECIES_ICONS" else "P_GBA_STYLE_SPECIES_GFX")
+                    // INCBIN antigo aponta para .4bpp/.gbapal: o arquivo editável é o .png/.pal
+                    val fromSym = (all.firstOrNull { it.contains("_gba") == gba } ?: all.firstOrNull())
+                        ?.let { it.substringBeforeLast('/') + "/" + it.substringAfterLast('/').substringBefore('.') + "." + ext }
+                    val candidates = listOfNotNull(fromSym) + folders.flatMap { f -> names.map { "$f/$it" } }
+                    candidates.firstOrNull { vm.findCached(it) != null }?.let { p[k] = it }
                 }
                 raw("iconPalIndex")?.let { p["iconPal"] = "graphics/pokemon/icon_palettes/pal${num("iconPalIndex")}.pal" }
                 paths = p
-                files = p.mapNotNull { (k, v) -> vm.find(v)?.let { k to vm.read(it) } }.toMap()
+                files = p.mapNotNull { (k, v) -> runCatching { k to vm.read(vm.findCached(v)!!) }.getOrNull() }.toMap()
                 dexList = Regex("(?m)^\\s*(NATIONAL_DEX_\\w+)").findAll(vm.textAt("include/constants/pokedex.h")).map { it.groupValues[1] }.distinct().toList()
                 envs = vm.find("graphics/battle_environment")?.let { id -> vm.children(id).filter { it.value.second }.keys.sorted() }.orEmpty()
             }.onFailure { msg = it.message ?: "Erro" }
         }
+        loading = false
     }
 
     fun save(path: String, bytes: ByteArray) {
-        val id = vm.find(path) ?: error("$path não existe.")
+        val id = vm.findCached(path) ?: error("$path não existe.")
         vm.backupOnce(path, vm.read(id))
         vm.write(id, bytes)
         msg = "Gravado: $path"
@@ -201,21 +229,37 @@ fun SpritesTab(vm: SpeciesViewModel, d: Species, onBack: () -> Unit) {
 
     @Composable
     fun Sprite(key: String, label: String, palKey: String) {
-        val img = remember(files[key], files[palKey]) {
+        val result = remember(files[key], files[palKey]) {
             runCatching {
                 val p = decodePng(files.getValue(key))
                 val pal = files[palKey]?.let { jasc(String(it)) } ?: p.pal
                 bitmap(p.w, p.h, IntArray(p.px.size) { i -> if (p.px[i] == 0 && key != "foot") 0 else pal.getOrElse(p.px[i]) { 0 } })
-            }.getOrNull()
+            }
         }
+        val img = result.getOrNull()
+        if (key in files) result.exceptionOrNull()?.let { Text("$label: ${it.message}", color = MaterialTheme.colorScheme.error) }
         img?.let { Image(it, label, Modifier.width((it.width * if (it.width <= 16) 6 else if (it.width <= 64) 2 else 1).dp).aspectRatio(it.width.toFloat() / it.height), contentScale = ContentScale.FillBounds, filterQuality = FilterQuality.None) }
         Actions(key, label)
+    }
+
+    val ow = files["ow"]
+    if (editingOw && ow != null) {
+        OwEditor(
+            ow, files["owNormal"]?.let { jasc(String(it)) }, files["owShiny"]?.let { jasc(String(it)) }, msg,
+            onSave = { bytes -> io { save(paths.getValue("ow"), bytes) } },
+            onClose = { editingOw = false },
+        )
+        return
     }
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(onBack) { Text("← ${d.name}") }
         Text("Importar e posição gravam na hora (cópia .bak na primeira vez).", style = MaterialTheme.typography.bodySmall)
         if (msg.isNotEmpty()) Text(msg, color = MaterialTheme.colorScheme.primary)
+        if (loading) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text("Procurando sprites… (a primeira vez demora)")
+        }
         FilterChip(shiny, { shiny = !shiny }, { Text("Shiny") })
 
         val pal = if (shiny) "shiny" else "normal"
@@ -225,9 +269,10 @@ fun SpritesTab(vm: SpeciesViewModel, d: Species, onBack: () -> Unit) {
         Actions(pal, "Paleta")
 
         Text("Overworld", style = MaterialTheme.typography.titleMedium)
-        val ow = if (shiny) "owShiny" else "owNormal"
-        Sprite("ow", "Follower", ow)
-        Actions(ow, "Paleta")
+        val owPal = if (shiny) "owShiny" else "owNormal"
+        Sprite("ow", "Follower", owPal)
+        Button({ msg = ""; editingOw = true }, enabled = canEdit && "ow" in files) { Text("Editar OW") }
+        Actions(owPal, "Paleta")
 
         Text("Ícone (paletas usadas por várias espécies)", style = MaterialTheme.typography.titleMedium)
         Sprite("icon", "Ícone", "iconPal")

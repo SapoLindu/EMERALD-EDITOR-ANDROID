@@ -90,6 +90,7 @@ fun SpeciesEditorScreen(vm: SpeciesViewModel, d: Species, dirty: Boolean, onBack
         }
         if (d.locked.isNotEmpty()) Note(d.locked, error = true)
         Button({ sprites = true }, Modifier.fillMaxWidth()) { Text("Sprites, paletas, Dex e posição") }
+        DeleteSpeciesButton(vm, d)
 
         // ---- Status
         Section("Status")

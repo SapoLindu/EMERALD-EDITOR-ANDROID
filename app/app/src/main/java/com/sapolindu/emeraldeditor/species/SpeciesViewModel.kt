@@ -21,7 +21,7 @@ import kotlinx.coroutines.withContext
 
 /** Estado das duas telas de Pokémon: lista de espécies e editor da espécie aberta. */
 class SpeciesViewModel(app: Application) : AndroidViewModel(app) {
-    private val cr = app.contentResolver
+    internal val cr = app.contentResolver
     private var tree: Uri? = null
 
     /** Todas as espécies, na ordem dos arquivos gen_*_families.h (sem os detalhes pesados). */
@@ -39,7 +39,7 @@ class SpeciesViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- SAF
 
-    private fun doc(id: String) = D.buildDocumentUriUsingTree(tree!!, id)
+    internal fun doc(id: String) = D.buildDocumentUriUsingTree(tree!!, id)
 
     /** nome -> (documentId, ehPasta) */
     internal fun children(id: String): Map<String, Pair<String, Boolean>> {
@@ -54,11 +54,15 @@ class SpeciesViewModel(app: Application) : AndroidViewModel(app) {
     internal fun find(path: String): String? =
         path.split('/').fold(D.getTreeDocumentId(tree!!) as String?) { id, n -> id?.let { children(it)[n]?.first } }
 
+    /** Como [find], mas guarda a listagem das pastas (graphics/pokemon é enorme). */
+    internal fun findCached(path: String): String? =
+        path.split('/').fold(D.getTreeDocumentId(tree!!) as String?) { id, n -> id?.let { dirs.getOrPut(it) { children(it) }[n]?.first } }
+
     internal fun read(id: String) = cr.openInputStream(doc(id))!!.use { it.readBytes() }
     internal fun write(id: String, b: ByteArray) = cr.openOutputStream(doc(id), "wt")!!.use { it.write(b) }
 
     /** UTF-8 estrito: não regravar um arquivo que seria corrompido. */
-    private fun text(b: ByteArray) = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(b)).toString()
+    internal fun text(b: ByteArray) = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(b)).toString()
 
     internal fun textAt(path: String) = find(path)?.let { String(read(it)) }.orEmpty()
 
@@ -71,7 +75,7 @@ class SpeciesViewModel(app: Application) : AndroidViewModel(app) {
         write(id, old)
     }
 
-    private fun launchWork(work: suspend () -> Unit) {
+    internal fun launchWork(work: suspend () -> Unit) {
         busy = true
         viewModelScope.launch {
             try { work() } catch (e: Exception) { message = e.message ?: e.javaClass.simpleName }

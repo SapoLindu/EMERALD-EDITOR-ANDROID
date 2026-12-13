@@ -1,5 +1,6 @@
 package com.sapolindu.emeraldeditor.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -9,49 +10,40 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.sapolindu.emeraldeditor.species.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-fun NewSpeciesButton(vm: SpeciesViewModel) {
-    var open by remember { mutableStateOf(false) }
+fun NewSpeciesScreen(vm: SpeciesViewModel, onClose: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var id by remember { mutableStateOf("SPECIES_") }
     var base by remember { mutableStateOf("") }
-    if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (vm.message.isNotEmpty()) Text(vm.message, color = MaterialTheme.colorScheme.primary)
-    Button({ open = true }, enabled = vm.loaded && !vm.busy) { Text("+ Nova espécie") }
-    if (!open) return
+    BackHandler(onBack = onClose)
     val from = vm.all.firstOrNull { it.id == base }
     var query by remember { mutableStateOf("") }
     val found = remember(query, vm.all) {
         vm.all.filter { query.isBlank() || it.name.contains(query.trim(), true) || it.id.contains(query.trim(), true) }
     }
-    // tela cheia: em celular pequeno a caixa flutuante não cabe junto com o teclado
-    Dialog({ open = false }, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 12.dp)) {
+    Column(Modifier.fillMaxSize().imePadding()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton({ open = false }) { Text("Cancelar") }
+                    TextButton(onClose) { Text("Cancelar") }
                     Spacer(Modifier.weight(1f))
                     Button(
-                        { open = false; vm.createSpecies(from!!, id.trim(), name.trim()) },
+                        { onClose(); vm.createSpecies(from!!, id.trim(), name.trim()) },
                         enabled = from != null && name.isNotBlank(),
                     ) { Text("Criar") }
                 }
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     item {
+                      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(name, {
                             name = it
                             val plain = java.text.Normalizer.normalize(it, java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "")
                             id = "SPECIES_" + plain.uppercase().replace(Regex("[^A-Z0-9]+"), "_").trim('_')
-                        }, Modifier.fillMaxWidth(), label = { Text("Nome") }, singleLine = true)
-                    }
-                    item {
-                        OutlinedTextField(id, { id = it.uppercase() }, Modifier.fillMaxWidth(), label = { Text("ID") }, singleLine = true)
+                        }, Modifier.weight(1f), label = { Text("Nome") }, singleLine = true)
+                        OutlinedTextField(id, { id = it.uppercase() }, Modifier.weight(1f), label = { Text("ID") }, singleLine = true)
+                      }
                     }
                     item {
                         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Buscar base") }, singleLine = true)
@@ -70,8 +62,6 @@ fun NewSpeciesButton(vm: SpeciesViewModel) {
                         HorizontalDivider()
                     }
                 }
-            }
-        }
     }
 }
 

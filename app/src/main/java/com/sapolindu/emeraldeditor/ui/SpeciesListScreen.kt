@@ -1,5 +1,6 @@
 package com.sapolindu.emeraldeditor.ui
 
+import androidx.compose.material3.Button
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -98,6 +99,7 @@ fun PokemonScreen(uri: Uri, onExit: () -> Unit, vm: SpeciesViewModel = viewModel
     val d = vm.draft
     val dirty = d != null && d != vm.original
     var discard by remember { mutableStateOf(false) }
+    var creating by rememberSaveable { mutableStateOf(false) }
     // estado da lista fica aqui para sobreviver a abrir/fechar o editor
     var query by rememberSaveable { mutableStateOf("") }
     var sortName by rememberSaveable { mutableStateOf(SpeciesSort.DEX.name) }
@@ -119,8 +121,9 @@ fun PokemonScreen(uri: Uri, onExit: () -> Unit, vm: SpeciesViewModel = viewModel
 
     Surface {
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) {
-            if (d == null) {
-                NewSpeciesButton(vm)
+            if (d == null && creating) {
+                NewSpeciesScreen(vm) { creating = false }
+            } else if (d == null) {
                 SpeciesListScreen(
                     vm = vm, onBack = back, listState = listState,
                     query = query, onQuery = { query = it },
@@ -130,6 +133,7 @@ fun PokemonScreen(uri: Uri, onExit: () -> Unit, vm: SpeciesViewModel = viewModel
                         if (s.name == sortName) desc = !desc else { sortName = s.name; desc = s.descFirst }
                     },
                     typeFilter = typeFilter, onTypeFilter = { typeFilter = it },
+                    onNew = { creating = true },
                 )
             } else {
                 SpeciesEditorScreen(vm = vm, d = d, dirty = dirty, onBack = back)
@@ -146,10 +150,24 @@ fun SpeciesListScreen(
     query: String, onQuery: (String) -> Unit,
     sort: SpeciesSort, desc: Boolean, onSort: (SpeciesSort) -> Unit,
     typeFilter: String, onTypeFilter: (String) -> Unit,
+    onNew: () -> Unit,
 ) {
+    val shown = remember(vm.all, query, sort, desc, typeFilter) {
+        sorted(
+            vm.all.filter { sp ->
+                matches(sp, query) && (typeFilter.isEmpty() || sp.type1 == typeFilter || sp.type2 == typeFilter)
+            },
+            sort, desc,
+        )
+    }
+    val types = vm.lists["types"].orEmpty().filter { it != "TYPE_NONE" && it != "TYPE_MYSTERY" }
+    // o cabeçalho rola junto com a lista: deitado, sobra a tela inteira
+    LazyColumn(Modifier.fillMaxSize(), state = listState) {
+        item {
     Row(verticalAlignment = Alignment.CenterVertically) {
         TextButton(onBack) { Text("← Voltar") }
         Spacer(Modifier.weight(1f))
+        Button(onNew, enabled = vm.loaded && !vm.busy) { Text("+ Nova") }
         TextButton({ vm.reload() }, enabled = !vm.busy) { Text("Recarregar") }
     }
     if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -177,7 +195,6 @@ fun SpeciesListScreen(
         }
     }
     // filtrar por tipo
-    val types = vm.lists["types"].orEmpty().filter { it != "TYPE_NONE" && it != "TYPE_MYSTERY" }
     Row(
         Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -188,21 +205,12 @@ fun SpeciesListScreen(
         types.forEach { t -> FilterChip(typeFilter == t, { onTypeFilter(if (typeFilter == t) "" else t) }, { Text(typeName(t)) }) }
     }
 
-    val shown = remember(vm.all, query, sort, desc, typeFilter) {
-        sorted(
-            vm.all.filter { sp ->
-                matches(sp, query) && (typeFilter.isEmpty() || sp.type1 == typeFilter || sp.type2 == typeFilter)
-            },
-            sort, desc,
-        )
-    }
     Text(
         "${shown.size} de ${vm.all.size} espécies",
         style = MaterialTheme.typography.bodySmall,
         modifier = Modifier.padding(vertical = 4.dp),
     )
-
-    LazyColumn(state = listState) {
+        }
         items(shown, key = { it.id }) { sp ->
             SpeciesRow(vm, sp, sort) { vm.open(sp) }
         }
