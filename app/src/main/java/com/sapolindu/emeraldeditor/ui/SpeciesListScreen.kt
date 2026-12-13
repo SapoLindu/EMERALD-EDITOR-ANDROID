@@ -120,6 +120,7 @@ fun PokemonScreen(uri: Uri, onExit: () -> Unit, vm: SpeciesViewModel = viewModel
     Surface {
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) {
             if (d == null) {
+                NewSpeciesButton(vm)
                 SpeciesListScreen(
                     vm = vm, onBack = back, listState = listState,
                     query = query, onQuery = { query = it },

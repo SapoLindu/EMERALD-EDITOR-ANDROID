@@ -145,12 +145,12 @@ fun typeConstants(pokemonH: String): List<String> {
 
 // ---------------------------------------------------------------- bloco de uma espécie
 
-private class Blk(val s: Int, val e: Int)
+internal class Blk(val s: Int, val e: Int)
 
 private val ANY_START = Regex("^\\s*\\[SPECIES_\\w+]\\s*=")
 private val BLK_END = Regex("^    \\},?\\s*$")
 
-private fun findBlock(lines: List<String>, id: String): Blk? {
+internal fun findBlock(lines: List<String>, id: String): Blk? {
     val startRe = Regex("^\\s*\\[" + Regex.escape(id) + "]\\s*=")
     val starts = lines.indices.filter { startRe.containsMatchIn(lines[it]) }
     if (starts.size != 1) return null

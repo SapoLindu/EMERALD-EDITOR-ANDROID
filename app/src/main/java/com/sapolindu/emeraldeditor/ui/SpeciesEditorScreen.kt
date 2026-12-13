@@ -61,6 +61,8 @@ import com.sapolindu.emeraldeditor.species.SpeciesViewModel
 /** Tela 2 de Pokémon: editor da espécie. Mesmos campos do editor do PC (sem o editor de sprite). */
 @Composable
 fun SpeciesEditorScreen(vm: SpeciesViewModel, d: Species, dirty: Boolean, onBack: () -> Unit) {
+    var sprites by remember(d.id) { mutableStateOf(false) }
+    if (sprites) { SpritesTab(vm, d) { sprites = false }; return }
     fun setF(key: String, v: String) { vm.draft = d.copy(f = d.f + (key to v)) }
     fun ed(key: String) = key in d.ed
     fun f(key: String) = d.f[key].orEmpty()
@@ -87,6 +89,8 @@ fun SpeciesEditorScreen(vm: SpeciesViewModel, d: Species, dirty: Boolean, onBack
             }
         }
         if (d.locked.isNotEmpty()) Note(d.locked, error = true)
+        Button({ sprites = true }, Modifier.fillMaxWidth()) { Text("Sprites, paletas, Dex e posição") }
+        DeleteSpeciesButton(vm, d)
 
         // ---- Status
         Section("Status")
@@ -279,7 +283,7 @@ private fun NumField(label: String, value: String, max: Int, modifier: Modifier 
 
 /** Constante do projeto (TYPE_*, ABILITY_*...): digite para filtrar a tabela ou toque numa opção. */
 @Composable
-private fun ConstPicker(label: String, value: String, options: List<String>, modifier: Modifier = Modifier, onChange: (String) -> Unit) {
+internal fun ConstPicker(label: String, value: String, options: List<String>, modifier: Modifier = Modifier, onChange: (String) -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     Column(modifier) {

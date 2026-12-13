@@ -1,5 +1,9 @@
 package com.sapolindu.emeraldeditor.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -35,8 +39,13 @@ private val DarkColors = darkColorScheme(
 
 @Composable
 fun EmeraldTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors,
-        content = content,
-    )
+    // telas estreitas: encolhe um pouco tudo (até 85%) sem mexer no tamanho de fonte do usuário
+    val density = LocalDensity.current
+    val scale = (LocalConfiguration.current.screenWidthDp / 400f).coerceIn(0.85f, 1f)
+    CompositionLocalProvider(LocalDensity provides Density(density.density * scale, density.fontScale)) {
+        MaterialTheme(
+            colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors,
+            content = content,
+        )
+    }
 }

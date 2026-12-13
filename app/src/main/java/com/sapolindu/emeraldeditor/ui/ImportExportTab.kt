@@ -23,13 +23,13 @@ internal fun ImportExportTab(vm: TrainersViewModel, d: Block, onImported: () -> 
         if (uri != null) vm.ioOpen(uri)
     }
 
-    Row(Modifier.fillMaxSize().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+    Panes { narrow, fill ->
         OutlinedTextField(
-            vm.ioText, { vm.ioText = it }, Modifier.weight(1f).fillMaxHeight().imePadding(),
+            vm.ioText, { vm.ioText = it }, if (narrow) fill.height(180.dp) else fill.fillMaxHeight().imePadding(),
             placeholder = { Text("Cole aqui o export do Showdown...") },
         )
         Column(
-            Modifier.width(280.dp).verticalScroll(rememberScrollState()),
+            if (narrow) fill else Modifier.width(280.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text("Importar time do Showdown", style = MaterialTheme.typography.titleSmall)
