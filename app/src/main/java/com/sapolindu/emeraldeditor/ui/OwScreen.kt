@@ -3,9 +3,11 @@ package com.sapolindu.emeraldeditor.ui
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -22,32 +24,42 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sapolindu.emeraldeditor.ow.OwEntry
 import com.sapolindu.emeraldeditor.ow.OwViewModel
 
-/** Aba Sprites OW: lista dos OWs do projeto + botão "+ Add OW". */
+/** Aba Sprites OW: lista dos OWs do projeto, "+ Add OW" e a tela de edição de cada OW. */
 @Composable
 fun OwScreen(uri: Uri, onExit: () -> Unit, vm: OwViewModel = viewModel()) {
     LaunchedEffect(uri) { vm.load(uri) }
     var adding by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var table by rememberSaveable { mutableStateOf("") }
-    BackHandler { if (adding) adding = false else onExit() }
+    // OW aberto (ID sem o OBJ_EVENT_GFX_), como o trainer/espécie nas outras abas
+    var openId by rememberSaveable { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val open = vm.entries.firstOrNull { it.id == openId }
+    BackHandler {
+        if (adding) adding = false else if (openId.isNotEmpty()) openId = "" else onExit()
+    }
 
     Surface {
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) {
             if (adding) {
                 OwAddScreen(vm) { adding = false }
+            } else if (open != null) {
+                key(open.id) { OwDetailScreen(vm, open) { openId = "" } }
             } else {
                 OwListScreen(
                     vm = vm, onBack = onExit,
                     query = query, onQuery = { query = it },
                     table = table, onTable = { table = it },
-                    onAdd = { adding = true },
+                    onAdd = { vm.message = ""; adding = true },
+                    listState = listState,
+                    onOpen = { vm.message = ""; openId = it.id },
                 )
             }
         }
     }
 }
 
-private fun tableLabel(t: String) = t.removePrefix("sAnimTable_")
+internal fun tableLabel(t: String) = t.removePrefix("sAnimTable_")
 
 @Composable
 private fun OwListScreen(
@@ -56,6 +68,8 @@ private fun OwListScreen(
     query: String, onQuery: (String) -> Unit,
     table: String, onTable: (String) -> Unit,
     onAdd: () -> Unit,
+    listState: LazyListState,
+    onOpen: (OwEntry) -> Unit,
 ) {
     val shown = remember(vm.entries, query, table) {
         val q = query.trim()
@@ -64,7 +78,6 @@ private fun OwListScreen(
                 (q.isEmpty() || e.id.contains(q, true) || e.structName.contains(q, true))
         }
     }
-    val listState = rememberLazyListState()
     LazyColumn(Modifier.fillMaxSize(), state = listState) {
         item {
           Column {
@@ -100,14 +113,15 @@ private fun OwListScreen(
             )
           }
         }
-        items(shown) { e -> OwRow(vm, e) }
+        items(shown) { e -> OwRow(vm, e) { onOpen(e) } }
     }
 }
 
 @Composable
-private fun OwRow(vm: OwViewModel, e: OwEntry) {
-    val pic by produceState<ImageBitmap?>(null, e.id, e.pngPath) { value = vm.thumb(e) }
+private fun OwRow(vm: OwViewModel, e: OwEntry, onClick: () -> Unit) {
+    val pic by produceState<ImageBitmap?>(null, e.id, e.pngPath, vm.revision) { value = vm.thumb(e) }
     ListItem(
+        modifier = Modifier.clickable(onClick = onClick),
         leadingContent = {
             Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
                 pic?.let { Image(it, e.structName, Modifier.size(44.dp), filterQuality = FilterQuality.None) }

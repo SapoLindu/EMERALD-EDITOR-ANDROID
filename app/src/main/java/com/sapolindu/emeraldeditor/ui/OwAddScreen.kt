@@ -25,28 +25,28 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val OK = Color(0xFF2E8B57)
-private val WARN = Color(0xFFD39E00)
-private val BAD = Color(0xFFD9534F)
+internal val OW_OK = Color(0xFF2E8B57)
+internal val OW_WARN = Color(0xFFD39E00)
+internal val OW_BAD = Color(0xFFD9534F)
 
-private val LAYOUTS = listOf(
+internal val OW_LAYOUTS = listOf(
     "auto" to "Automático",
     "grid" to "Grade fangame 3x4",
     "none" to "Não converter",
 )
-private val ORDERS = listOf(
+internal val OW_ORDERS = listOf(
     "SNEW" to "Frente, Costas, Direita, Esquerda",
     "SWEN" to "Frente, Esquerda, Direita, Costas (RPG Maker)",
     "SNWE" to "Frente, Costas, Esquerda, Direita",
 )
-private val LABELS9 = listOf("S", "N", "W", "S1", "S2", "N1", "N2", "W1", "W2")
+internal val OW_LABELS9 = listOf("S", "N", "W", "S1", "S2", "N1", "N2", "W1", "W2")
 
 @Composable
-private fun Bold(t: String) = Text(t, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
+internal fun Bold(t: String) = Text(t, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
 
 /** Linha de chips que rola para o lado (mesma ideia do filtro da lista). */
 @Composable
-private fun <T> Chips(items: List<Pair<T, String>>, selected: T, onPick: (T) -> Unit) {
+internal fun <T> Chips(items: List<Pair<T, String>>, selected: T, onPick: (T) -> Unit) {
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items.forEach { (k, label) -> FilterChip(selected == k, { onPick(k) }, { Text(label) }) }
     }
@@ -138,15 +138,14 @@ internal fun OwAddScreen(vm: OwViewModel, onClose: () -> Unit) {
     if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (vm.message.isNotEmpty()) Text(
         (if (vm.messageIsError) "✕ " else "") + vm.message,
-        color = if (vm.messageIsError) BAD else OK,
+        color = if (vm.messageIsError) OW_BAD else OW_OK,
         modifier = Modifier.padding(vertical = 4.dp),
     )
 
     Box(Modifier.weight(1f)) {
     Panes { narrow, fill ->
-        val col = if (narrow) fill else fill.verticalScroll(rememberScrollState())
         // ---- campos
-        Column(col, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(if (narrow) fill else fill.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Bold("Nome (PascalCase)")
             OutlinedTextField(
                 rawName, { rawName = it }, Modifier.fillMaxWidth(),
@@ -154,10 +153,10 @@ internal fun OwAddScreen(vm: OwViewModel, onClose: () -> Unit) {
             )
             if (rawName.isNotBlank()) {
                 val err = check.error ?: nameErr
-                if (err != null) Text("✕ $err", color = BAD, style = MaterialTheme.typography.bodySmall)
+                if (err != null) Text("✕ $err", color = OW_BAD, style = MaterialTheme.typography.bodySmall)
                 else Text(
                     (if (check.changed) "✓ será salvo como: ${check.name}" else "✓ ok") + "  (OBJ_EVENT_GFX_${owUpper(check.name)})",
-                    color = OK, style = MaterialTheme.typography.bodySmall,
+                    color = OW_OK, style = MaterialTheme.typography.bodySmall,
                 )
             }
 
@@ -169,7 +168,7 @@ internal fun OwAddScreen(vm: OwViewModel, onClose: () -> Unit) {
                 OW_TYPES.indices.map { i -> i to "Tipo ${i + 1} (${OW_TYPES[i].label})" + if (vm.oamOk[i]) "" else " ⚠" },
                 typeIdx,
             ) { typeIdx = it }
-            if (!vm.oamOk[typeIdx]) Text("⚠ sem OAM no fork para ${type.label}", color = WARN, style = MaterialTheme.typography.bodySmall)
+            if (!vm.oamOk[typeIdx]) Text("⚠ sem OAM no fork para ${type.label}", color = OW_WARN, style = MaterialTheme.typography.bodySmall)
 
             Bold("Palette Slot")
             Chips(OW_PAL_SLOTS.map { it to it.removePrefix("PALSLOT_") }, palSlot) { palSlot = it }
@@ -191,15 +190,15 @@ internal fun OwAddScreen(vm: OwViewModel, onClose: () -> Unit) {
             }
             img?.let {
                 val info = imageInfo(it.w, it.h, typeIdx)
-                Text(info, color = if (info.contains("✓")) OK else WARN, style = MaterialTheme.typography.bodySmall)
+                Text(info, color = if (info.contains("✓")) OW_OK else OW_WARN, style = MaterialTheme.typography.bodySmall)
             }
-            if (imgError.isNotEmpty()) Text(imgError, color = WARN, style = MaterialTheme.typography.bodySmall)
+            if (imgError.isNotEmpty()) Text(imgError, color = OW_WARN, style = MaterialTheme.typography.bodySmall)
 
             Bold("Layout da imagem")
-            Chips(LAYOUTS, layout) { layout = it; autoType(img, it) }
+            Chips(OW_LAYOUTS, layout) { layout = it; autoType(img, it) }
 
             Bold("Ordem das linhas da grade (cima p/ baixo)")
-            Chips(ORDERS.map { it.first to it.second }, order) { order = it }
+            Chips(OW_ORDERS.map { it.first to it.second }, order) { order = it }
             Text(
                 "Colunas = parado, andando 1, andando 2. O jogo só usa a linha Esquerda; a Direita é gerada espelhando.",
                 style = MaterialTheme.typography.bodySmall,
@@ -207,15 +206,15 @@ internal fun OwAddScreen(vm: OwViewModel, onClose: () -> Unit) {
         }
 
         // ---- preview
-        Column(col, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(if (narrow) fill else fill.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Bold("Preview")
             when {
                 img == null -> Text("selecione uma imagem para ver o preview", style = MaterialTheme.typography.bodySmall)
-                norm?.error != null -> Text(norm.error, color = BAD, style = MaterialTheme.typography.bodySmall)
+                norm?.error != null -> Text(norm.error, color = OW_BAD, style = MaterialTheme.typography.bodySmall)
                 norm != null -> {
                     Text(norm.summary, style = MaterialTheme.typography.bodySmall)
                     if (norm.frames.size != 9)
-                        Text("[info] NPCs que andam usam 9 frames; esta imagem gera ${norm.frames.size}.", color = WARN, style = MaterialTheme.typography.bodySmall)
+                        Text("[info] NPCs que andam usam 9 frames; esta imagem gera ${norm.frames.size}.", color = OW_WARN, style = MaterialTheme.typography.bodySmall)
                     Text(
                         "preview aproximado: fundo = cor do canto; a redução para 16 cores é feita ao Adicionar.",
                         style = MaterialTheme.typography.bodySmall,
@@ -229,7 +228,7 @@ internal fun OwAddScreen(vm: OwViewModel, onClose: () -> Unit) {
                                     Modifier.size((type.w * z).dp, (type.h * z).dp).background(Color(0xFF999999)),
                                     filterQuality = FilterQuality.None,
                                 )
-                                Text(if (bitmaps.size == 9) LABELS9[i] else "$i", style = MaterialTheme.typography.labelSmall)
+                                Text(if (bitmaps.size == 9) OW_LABELS9[i] else "$i", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }

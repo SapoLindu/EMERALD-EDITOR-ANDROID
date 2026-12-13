@@ -257,9 +257,6 @@ class OwAddJob(
     val upper: String = owUpper(name)
 }
 
-/** [orig] != null: arquivo que já existia (vai para o backup). */
-class OwFileOut(val rel: String, val orig: ByteArray?, val data: ByteArray)
-
 class OwPlan(val files: List<OwFileOut>, val info: String)
 
 private class Doc(val rel: String, val orig: ByteArray, val crlf: Boolean, var text: String)
