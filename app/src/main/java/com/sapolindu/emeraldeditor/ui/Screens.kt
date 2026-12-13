@@ -63,6 +63,8 @@ fun AppRoot(vm: AppViewModel) {
             androidx.compose.material3.Surface { TrainersScreen(vm.projectUri!!, vm::backToHome) }
         } else if (s.section == HomeSection.POKEMON && vm.projectUri != null) {
             PokemonScreen(vm.projectUri!!, vm::backToHome)
+        } else if (s.section == HomeSection.MOVES && vm.projectUri != null) {
+            MovesScreen(vm.projectUri!!, vm::backToHome)
         } else if (s.section == HomeSection.OW_SPRITES && vm.projectUri != null) {
             OwScreen(vm.projectUri!!, vm::backToHome)
         } else SectionScreen(
