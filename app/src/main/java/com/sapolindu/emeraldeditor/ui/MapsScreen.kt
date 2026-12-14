@@ -46,6 +46,29 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import com.sapolindu.emeraldeditor.map.PanelTab
+import androidx.compose.material3.AlertDialog
+import android.os.SystemClock
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlin.math.abs
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.res.imageResource
+import androidx.compose.ui.unit.Dp
+import com.sapolindu.emeraldeditor.R
+import com.sapolindu.emeraldeditor.map.MapTool
+import androidx.compose.foundation.layout.safeDrawingPadding
+import com.sapolindu.emeraldeditor.map.ConnStrip
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -87,6 +110,7 @@ import kotlin.math.roundToInt
 private const val MIN_ZOOM = 0.25f
 private const val MAX_ZOOM = 8f
 private const val HANDLE_DP = 18f
+private const val LONG_PRESS_MS = 1000L
 private const val MIN_PANEL_DP = 90f
 private const val MIN_CENTER_DP = 110f
 
@@ -110,30 +134,60 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
     fun curLeft() = if (leftState < 0f) defLeft else leftState
     fun curRight() = if (rightState < 0f) defRight else rightState
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
+    val actions: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ActionButton(R.drawable.ic_undo, "Desfazer", vm.canUndo) { vm.undo() }
+            ActionButton(R.drawable.ic_redo, "Refazer", vm.canRedo) { vm.redo() }
+            ActionButton(R.drawable.ic_save, "Salvar", vm.unsaved) { vm.save() }
+            BarButton("Mapas") { leftState = if (curLeft() > 0f) 0f else 190f }
+            BarButton("Tiles") { rightState = if (curRight() > 0f) 0f else 230f }
+        }
+    }
+
+    Surface(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            Row(
+                Modifier.fillMaxWidth().height(if (wide) 48.dp else 44.dp).background(MaterialTheme.colorScheme.surfaceVariant),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(32.dp).clickable(onClick = onExit), contentAlignment = Alignment.Center) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", modifier = Modifier.size(20.dp))
+                }
+                // Em tela estreita o nome vai para cima do mapa, para os botões caberem
+                if (wide) {
                     Text(
-                        if (vm.selected.isEmpty()) "Maps" else vm.selected,
+                        vm.selected.ifEmpty { "Maps" },
+                        style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 180.dp).padding(end = 12.dp),
                     )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onExit) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar")
+                }
+                Row(
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(if (wide) 10.dp else 6.dp),
+                ) {
+                    val btn = if (wide) 40.dp else 36.dp
+                    ToolButton(R.drawable.tool_move, "Mover", btn, vm.tool == MapTool.MOVE) { vm.tool = MapTool.MOVE }
+                    ToolButton(R.drawable.tool_pencil, "Pincel", btn, vm.tool == MapTool.PENCIL) { vm.tool = MapTool.PENCIL }
+                    ToolButton(R.drawable.tool_fill, "Balde de tinta", btn, vm.tool == MapTool.FILL) { vm.tool = MapTool.FILL }
+                    ToolButton(R.drawable.tool_picker, "Conta-gotas", btn, vm.tool == MapTool.PICKER) { vm.tool = MapTool.PICKER }
+                    ToolButton(R.drawable.tool_select, "Seleção", btn, vm.tool == MapTool.SELECT) {
+                        if (vm.tool == MapTool.SELECT) vm.stamp = null
+                        vm.tool = MapTool.SELECT
                     }
-                },
-                actions = {
-                    TextButton(onClick = { leftState = if (curLeft() > 0f) 0f else 190f }) { Text("Mapas") }
-                    TextButton(onClick = { rightState = if (curRight() > 0f) 0f else 230f }) { Text("Tiles") }
-                },
-            )
-        },
-    ) { pad ->
-        Surface(Modifier.padding(pad).fillMaxSize()) {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
+                }
+                if (wide) actions()
+            }
+            // Em tela estreita as ações ficam numa segunda linha, para os botões não se apertarem
+            if (!wide) {
+                Row(
+                    Modifier.fillMaxWidth().height(40.dp).background(MaterialTheme.colorScheme.surfaceVariant),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) { actions() }
+            }
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 val total = maxWidth.value
                 fun maxLeft() = max(0f, total - 2 * HANDLE_DP - MIN_CENTER_DP - curRight())
                 fun maxRight() = max(0f, total - 2 * HANDLE_DP - MIN_CENTER_DP - curLeft())
@@ -159,12 +213,53 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
                     )
                     if (rw > 0f) {
                         Box(Modifier.width(rw.dp).fillMaxHeight()) {
-                            if (rw >= MIN_PANEL_DP) MetatilePanel(vm)
+                            if (rw >= MIN_PANEL_DP) RightPanel(vm)
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ToolButton(icon: Int, label: String, side: Dp, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(6.dp)
+    Box(
+        Modifier
+            .size(side)
+            .clip(shape)
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+            .border(if (selected) 3.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, shape)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            bitmap = ImageBitmap.imageResource(icon),
+            contentDescription = label,
+            modifier = Modifier.size(side - 8.dp),
+            alpha = if (enabled) 1f else 0.35f,
+            filterQuality = FilterQuality.None,
+        )
+    }
+}
+
+@Composable
+private fun ActionButton(icon: Int, label: String, enabled: Boolean, onClick: () -> Unit) {
+    Box(Modifier.size(38.dp).clickable(enabled = enabled, onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(
+            painterResource(icon),
+            contentDescription = label,
+            tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+            modifier = Modifier.size(24.dp),
+        )
+    }
+}
+
+@Composable
+private fun BarButton(text: String, onClick: () -> Unit) {
+    Box(Modifier.fillMaxHeight().clickable(onClick = onClick).padding(horizontal = 7.dp), contentAlignment = Alignment.Center) {
+        Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
     }
 }
 
@@ -231,7 +326,6 @@ private fun CompactField(
 private fun MapListPanel(vm: MapsViewModel) {
     var query by rememberSaveable { mutableStateOf("") }
     Column(Modifier.fillMaxSize()) {
-        Text("Mapas", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 8.dp, top = 8.dp, end = 8.dp))
         CompactField(
             value = query,
             onChange = { query = it },
@@ -329,60 +423,34 @@ private fun MapCenter(vm: MapsViewModel) {
 
     fun fit() {
         if (v == null || size.width == 0 || size.height == 0) return
-        val z = (min(size.width.toFloat() / v.wPx, size.height.toFloat() / v.hPx) / density).coerceIn(MIN_ZOOM, MAX_ZOOM)
+        val pad = if (v.strips.isEmpty()) 0f else 64f
+        val z = (min(size.width / (v.wPx + pad), size.height / (v.hPx + pad)) / density).coerceIn(MIN_ZOOM, MAX_ZOOM)
         zoom = z
         val s = z * density
         offset = Offset((size.width - v.wPx * s) / 2f, (size.height - v.hPx * s) / 2f)
     }
 
     // Ajusta ao abrir outro mapa (e na primeira vez que a área ganha tamanho), sem mexer ao redimensionar painéis.
-    LaunchedEffect(v, size.width > 0 && size.height > 0) { fit() }
+    LaunchedEffect(v?.name, v?.layout?.id, size.width > 0 && size.height > 0) { fit() }
 
-    val center = Offset(size.width / 2f, size.height / 2f)
+    // Prévia da colagem (bloco sob o dedo) e retângulo sendo selecionado
+    var hover by remember(v) { mutableStateOf<IntOffset?>(null) }
+    var selection by remember(v) { mutableStateOf<Pair<IntOffset, IntOffset>?>(null) }
+    val haptic = LocalHapticFeedback.current
+    val stamp = vm.stamp
+    val ghost = remember(v, stamp) { if (v != null && stamp != null) vm.stampImage(v, stamp) else null }
+
+    val icons = ImageBitmap.imageResource(R.drawable.collisions)
+    val edge = remember(v, vm.revision) { v?.let { vm.borderImage(it) } }
+
+    fun stripAt(p: Offset): ConnStrip? {
+        val cell = zoom * density * 16f
+        val x = floor((p.x - offset.x) / cell).toInt()
+        val y = floor((p.y - offset.y) / cell).toInt()
+        return v?.strips?.firstOrNull { x >= it.spec.bx && x < it.spec.bx + it.spec.w && y >= it.spec.by && y < it.spec.by + it.spec.h }
+    }
 
     Column(Modifier.fillMaxSize()) {
-        // Barra de zoom
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            MiniButton("−") { zoomTo(zoom / 1.25f, center) }
-            Slider(
-                value = ln(zoom),
-                onValueChange = { zoomTo(exp(it), center) },
-                valueRange = ln(MIN_ZOOM)..ln(MAX_ZOOM),
-                modifier = Modifier.weight(1f),
-            )
-            MiniButton("+") { zoomTo(zoom * 1.25f, center) }
-            var text by remember(zoom) { mutableStateOf("${(zoom * 100).roundToInt()}") }
-            CompactField(
-                value = text,
-                onChange = { raw ->
-                    val t = raw.filter { it.isDigit() }.take(3)
-                    text = t
-                    val pct = t.toIntOrNull()
-                    if (pct != null && pct >= (MIN_ZOOM * 100).toInt() && pct <= (MAX_ZOOM * 100).toInt()) {
-                        zoomTo(pct / 100f, center)
-                    }
-                },
-                hint = "100",
-                keyboardType = KeyboardType.Number,
-                modifier = Modifier.width(58.dp),
-            )
-            Text("%", style = MaterialTheme.typography.bodyMedium)
-            TextButton(onClick = { fit() }) { Text("Ajustar") }
-        }
-        if (v != null) {
-            Text(
-                "${v.layout.width}×${v.layout.height} blocos · ${v.layout.primary.removePrefix("gTileset_")} + ${v.layout.secondary.removePrefix("gTileset_")}",
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 10.dp),
-            )
-        }
-
         // Área do mapa
         Box(
             Modifier
@@ -392,12 +460,125 @@ private fun MapCenter(vm: MapsViewModel) {
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .onSizeChanged { size = it }
                 .pointerInput(v) {
-                    detectTransformGestures { centroid, pan, gestureZoom, _ ->
-                        if (v != null) {
-                            val nz = (zoom * gestureZoom).coerceIn(MIN_ZOOM, MAX_ZOOM)
-                            val r = nz / zoom
-                            offset = clampOffset((offset - centroid) * r + centroid + pan, nz)
-                            zoom = nz
+                    detectTapGestures(onDoubleTap = { p -> if (vm.tool == MapTool.MOVE) stripAt(p)?.let { vm.open(it.mapName) } })
+                }
+                .pointerInput(v) {
+                    // Um dedo: ferramenta. Dois dedos: zoom/arraste, ou desfazer num toque rápido.
+                    fun cell(p: Offset): IntOffset {
+                        val c = zoom * density * 16f
+                        return IntOffset(floor((p.x - offset.x) / c).toInt(), floor((p.y - offset.y) / c).toInt())
+                    }
+                    fun inside(c: IntOffset) = v != null && c.x in 0 until v.layout.width && c.y in 0 until v.layout.height
+                    fun clamp(c: IntOffset) =
+                        IntOffset(c.x.coerceIn(0, v!!.layout.width - 1), c.y.coerceIn(0, v.layout.height - 1))
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var tool = if (vm.collisionMode && vm.tool == MapTool.SELECT) MapTool.PICKER else vm.tool
+                        var last = cell(down.position)
+                        var dragging = false
+                        var multi = false
+                        var fingers = 1
+                        var moved = false
+                        var held = false
+                        var end = down.uptimeMillis
+                        val starts = HashMap<PointerId, Offset>()
+                        starts[down.id] = down.position
+                        val deadline = SystemClock.uptimeMillis() + LONG_PRESS_MS
+                        // Seleção em andamento (canto inicial) e se o toque vai colar
+                        var anchor: IntOffset? = null
+                        var pasting = false
+                        if (tool == MapTool.SELECT && inside(last)) {
+                            if (vm.stamp != null) {
+                                pasting = true
+                                hover = last
+                            } else {
+                                anchor = last
+                                selection = last to last
+                            }
+                        }
+                        while (true) {
+                            val event = if (!held && !moved && !multi && !pasting && inside(cell(down.position))) {
+                                withTimeoutOrNull(max(1L, deadline - SystemClock.uptimeMillis())) { awaitPointerEvent() }
+                            } else {
+                                awaitPointerEvent()
+                            }
+                            if (event == null) {
+                                // Segurou 1 segundo: liga a seleção e começa nesse bloco
+                                held = true
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                if (vm.collisionMode) {
+                                    // Na colisão, segurar pega o valor do bloco (o botão direito do PC)
+                                    cell(down.position).let { vm.pick(it.x, it.y) }
+                                    continue
+                                }
+                                vm.tool = MapTool.SELECT
+                                vm.stamp = null
+                                tool = MapTool.SELECT
+                                val first = cell(down.position)
+                                anchor = first
+                                selection = first to first
+                                continue
+                            }
+                            val count = event.changes.count { it.pressed }
+                            fingers = max(fingers, count)
+                            if (count > 1) {
+                                multi = true
+                                pasting = false
+                                anchor = null
+                                hover = null
+                                selection = null
+                            }
+                            for (ch in event.changes) {
+                                end = ch.uptimeMillis
+                                val start = starts.getOrPut(ch.id) { ch.position }
+                                if ((ch.position - start).getDistance() > viewConfiguration.touchSlop) moved = true
+                            }
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (moved && !multi) dragging = true
+                            if (multi) {
+                                if (v != null && moved) {
+                                    val focus = event.calculateCentroid(useCurrent = false)
+                                    if (focus != Offset.Unspecified) {
+                                        val nz = (zoom * event.calculateZoom()).coerceIn(MIN_ZOOM, MAX_ZOOM)
+                                        offset = clampOffset((offset - focus) * (nz / zoom) + focus + event.calculatePan(), nz)
+                                        zoom = nz
+                                    }
+                                }
+                                event.changes.forEach { it.consume() }
+                            } else if (change != null && tool == MapTool.SELECT) {
+                                val now = cell(change.position)
+                                if (pasting) hover = now
+                                anchor?.let { selection = it to clamp(now) }
+                                change.consume()
+                            } else if (change != null && dragging && tool == MapTool.MOVE) {
+                                offset = clampOffset(offset + event.calculatePan(), zoom)
+                                change.consume()
+                            } else if (change != null && dragging && tool == MapTool.PENCIL) {
+                                val now = cell(change.position)
+                                vm.paint(last.x, last.y, now.x, now.y)
+                                last = now
+                                change.consume()
+                            }
+                            if (event.changes.none { it.pressed }) break
+                        }
+                        // Dedo saiu da tela: só agora a seleção é copiada ou colada
+                        if (!multi) {
+                            if (pasting) hover?.let { if (inside(it)) vm.paste(it.x, it.y) } // soltar fora do mapa cancela
+                            val sel = selection
+                            if (anchor != null && sel != null) vm.copyFromMap(sel.first.x, sel.first.y, sel.second.x, sel.second.y)
+                        }
+                        hover = null
+                        selection = null
+                        vm.endStroke()
+                        if (fingers == 2 && !moved && end - down.uptimeMillis < 400) vm.undo()
+                        if (!multi && !dragging && !held) {
+                            when (tool) {
+                                MapTool.PENCIL -> vm.paint(last.x, last.y, last.x, last.y)
+                                MapTool.FILL -> vm.fill(last.x, last.y)
+                                MapTool.PICKER -> vm.pick(last.x, last.y)
+                                MapTool.MOVE, MapTool.SELECT -> {}
+                            }
+                            vm.endStroke()
                         }
                     }
                 },
@@ -406,7 +587,21 @@ private fun MapCenter(vm: MapsViewModel) {
             if (v != null) {
                 val outline = MaterialTheme.colorScheme.outline
                 Canvas(Modifier.fillMaxSize()) {
+                    vm.revision // redesenha depois de cada edição
                     val s = zoom * density
+                    if (vm.showBorder && edge != null) {
+                        // Borda 2x2 repetida em volta; o mapa é desenhado por cima
+                        val step = 32 * s
+                        for (by in -4 until (v.layout.height + 9) / 2) for (bx in -4 until (v.layout.width + 9) / 2) {
+                            if (bx >= 0 && by >= 0 && (bx + 1) * 2 <= v.layout.width && (by + 1) * 2 <= v.layout.height) continue
+                            val l = (offset.x + bx * step).roundToInt()
+                            val t = (offset.y + by * step).roundToInt()
+                            if (l > this.size.width || t > this.size.height || l + step < 0 || t + step < 0) continue
+                            val d = IntSize((offset.x + (bx + 1) * step).roundToInt() - l, (offset.y + (by + 1) * step).roundToInt() - t)
+                            drawImage(edge, dstOffset = IntOffset(l, t), dstSize = d, filterQuality = FilterQuality.None)
+                            drawRect(Color(0x55000000), Offset(l.toFloat(), t.toFloat()), Size(d.width.toFloat(), d.height.toFloat()))
+                        }
+                    }
                     for (c in v.chunks) {
                         val l = (offset.x + c.bx * 16 * s).roundToInt()
                         val t = (offset.y + c.by * 16 * s).roundToInt()
@@ -428,7 +623,123 @@ private fun MapCenter(vm: MapsViewModel) {
                         size = Size(v.wPx * s, v.hPx * s),
                         style = Stroke(width = 1f),
                     )
+                    if (vm.collisionMode) {
+                        vm.revision // redesenha depois de cada edição
+                        val cs = 16 * s
+                        val alpha = vm.opacity
+                        val x0 = max(0, floor(-offset.x / cs).toInt())
+                        val y0 = max(0, floor(-offset.y / cs).toInt())
+                        val x1 = min(v.layout.width - 1, floor((this.size.width - offset.x) / cs).toInt())
+                        val y1 = min(v.layout.height - 1, floor((this.size.height - offset.y) / cs).toInt())
+                        for (y in y0..y1) for (x in x0..x1) {
+                            val b = v.blocks[y * v.layout.width + x]
+                            val l = (offset.x + x * cs).roundToInt()
+                            val t = (offset.y + y * cs).roundToInt()
+                            drawImage(
+                                image = icons,
+                                srcOffset = IntOffset(min((b shr 10) and 3, 1) * 16, ((b shr 12) and 15) * 16),
+                                srcSize = IntSize(16, 16),
+                                dstOffset = IntOffset(l, t),
+                                dstSize = IntSize((offset.x + (x + 1) * cs).roundToInt() - l, (offset.y + (y + 1) * cs).roundToInt() - t),
+                                alpha = alpha,
+                                filterQuality = FilterQuality.None,
+                            )
+                        }
+                    }
+                    for (st in v.strips) {
+                        val l = (offset.x + st.spec.bx * 16 * s).roundToInt()
+                        val t = (offset.y + st.spec.by * 16 * s).roundToInt()
+                        val w = (st.spec.w * 16 * s).roundToInt()
+                        val h = (st.spec.h * 16 * s).roundToInt()
+                        drawImage(
+                            image = st.image,
+                            dstOffset = IntOffset(l, t),
+                            dstSize = IntSize(max(1, w), max(1, h)),
+                            filterQuality = FilterQuality.None,
+                        )
+                        val tl = Offset(l.toFloat(), t.toFloat())
+                        val area = Size(w.toFloat(), h.toFloat())
+                        drawRect(Color(0x55000000), tl, area)
+                        drawRect(Color(0xFFFFC107), tl, area, style = Stroke(width = 2f))
+                    }
+                    val bs = 16 * s
+                    fun box(x: Int, y: Int, w: Int, h: Int, color: Color) {
+                        val tl = Offset(offset.x + x * bs, offset.y + y * bs)
+                        drawRect(Color.Black, tl, Size(w * bs, h * bs), style = Stroke(width = 6f))
+                        drawRect(color, tl, Size(w * bs, h * bs), style = Stroke(width = 3f))
+                    }
+                    selection?.let { (a, b) ->
+                        box(min(a.x, b.x), min(a.y, b.y), abs(a.x - b.x) + 1, abs(a.y - b.y) + 1, Color.White)
+                    }
+                    val h = hover
+                    if (h != null && ghost != null && stamp != null) {
+                        drawImage(
+                            image = ghost,
+                            dstOffset = IntOffset((offset.x + h.x * bs).roundToInt(), (offset.y + h.y * bs).roundToInt()),
+                            dstSize = IntSize((stamp.w * bs).roundToInt(), (stamp.h * bs).roundToInt()),
+                            alpha = 0.85f,
+                            filterQuality = FilterQuality.None,
+                        )
+                        box(h.x, h.y, stamp.w, stamp.h, Color.Cyan)
+                    }
                 }
+            }
+            if (v != null && vm.collisionMode) {
+                // Lembra que está editando colisão, mesmo com o painel escondido; toque para voltar aos tiles
+                Text(
+                    "Colisão ${vm.collision} · Elev. ${vm.elevation}  ✕",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .clickable { vm.tab = PanelTab.TILES }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
+            if (v != null && !vm.collisionMode && vm.tool == MapTool.SELECT && stamp != null) {
+                // Toque no ✕ para descartar e selecionar outra área
+                Text(
+                    "${stamp.w}×${stamp.h}  ✕",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .clickable { vm.stamp = null }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+            if (v != null) {
+                // Selo pequeno: mostra o zoom; toque para ajustar à tela
+                Text(
+                    "${(zoom * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .clickable { fit() }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
+            if (v != null && LocalConfiguration.current.screenWidthDp < 600) {
+                Text(
+                    v.name,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(4.dp)
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
             }
             if (vm.mapBusy || (vm.busy && v == null)) {
                 CircularProgressIndicator()
@@ -453,30 +764,172 @@ private fun MapCenter(vm: MapsViewModel) {
     }
 }
 
+// ───────────────────────── Painel direito: metatiles ─────────────────────────
+
 @Composable
-private fun MiniButton(text: String, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .size(34.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text, color = MaterialTheme.colorScheme.onPrimaryContainer, style = MaterialTheme.typography.titleMedium)
+private fun RightPanel(vm: MapsViewModel) {
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().height(36.dp).horizontalScroll(rememberScrollState())) {
+            PanelTab.values().forEach { t ->
+                Box(
+                    Modifier.fillMaxHeight()
+                        .background(if (vm.tab == t) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+                        .clickable { vm.tab = t }
+                        .padding(horizontal = 9.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Text(t.title, style = MaterialTheme.typography.labelLarge) }
+            }
+        }
+        Box(Modifier.weight(1f)) {
+            when (vm.tab) {
+                PanelTab.TILES -> MetatilePanel(vm)
+                PanelTab.COLLISION -> CollisionPanel(vm)
+                PanelTab.PREFABS -> Text("Prefabs: em breve.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
+                PanelTab.DATA -> DataPanel(vm)
+            }
+        }
     }
 }
 
-// ───────────────────────── Painel direito: metatiles ─────────────────────────
+/** Seletor como o do PC: coluna = colisão (livre / bloqueado), linha = elevação (0 a 15). */
+@Composable
+private fun CollisionPanel(vm: MapsViewModel) {
+    val icons = ImageBitmap.imageResource(R.drawable.collisions)
+    Column(Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
+        Text("Colisão ${vm.collision} · Elevação ${vm.elevation}", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
+        Text("Opacidade ${(vm.opacity * 100).roundToInt()}%", style = MaterialTheme.typography.bodySmall)
+        Slider(value = vm.opacity, onValueChange = { vm.opacity = it }, modifier = Modifier.height(32.dp))
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            Row {
+                // Números das elevações
+                Column(Modifier.width(24.dp)) {
+                    for (e in 0..15) Box(Modifier.height(44.dp), contentAlignment = Alignment.Center) {
+                        Text("$e", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                Canvas(
+                    Modifier
+                        .size(width = 88.dp, height = 704.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures { p ->
+                                vm.collision = if (p.x < size.width / 2) 0 else 1
+                                vm.elevation = (p.y / (size.height / 16f)).toInt().coerceIn(0, 15)
+                            }
+                        },
+                ) {
+                    drawImage(icons, dstSize = IntSize(size.width.toInt(), size.height.toInt()), filterQuality = FilterQuality.None)
+                    val cell = Offset(min(vm.collision, 1) * size.width / 2, vm.elevation * size.height / 16)
+                    val area = Size(size.width / 2, size.height / 16)
+                    drawRect(Color.Black, cell, area, style = Stroke(width = 8f))
+                    drawRect(Color.White, cell, area, style = Stroke(width = 4f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DataPanel(vm: MapsViewModel) {
+    val l = vm.view?.layout
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp)) {
+        if (l == null) {
+            Text("Abra um mapa.", style = MaterialTheme.typography.bodySmall)
+        } else {
+            val (primary, secondary) = vm.tilesetNames
+            Picker("Layout", l.id, vm.layoutIds) { vm.setLayout(it) }
+            Picker("Tileset primário", l.primary, primary) { vm.setTilesets(it, l.secondary) }
+            Picker("Tileset secundário", l.secondary, secondary) { vm.setTilesets(l.primary, it) }
+            Text("${l.width}×${l.height} blocos", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+/** Campo que abre uma lista com busca. */
+@Composable
+private fun Picker(label: String, value: String, options: List<String>, onPick: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    fun short(s: String) = s.removePrefix("gTileset_").removePrefix("LAYOUT_")
+    Text(label, style = MaterialTheme.typography.labelMedium)
+    Text(
+        short(value) + "  ▾",
+        style = MaterialTheme.typography.bodyMedium,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp, bottom = 10.dp)
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+            .clickable {
+                query = ""
+                open = true
+            }
+            .padding(10.dp),
+    )
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            confirmButton = { TextButton(onClick = { open = false }) { Text("Fechar") } },
+            title = { Text(label) },
+            text = {
+                Column {
+                    CompactField(query, { query = it }, "Buscar…", Modifier.fillMaxWidth())
+                    LazyColumn(Modifier.weight(1f, fill = false)) {
+                        items(options.filter { it.contains(query.trim().replace(' ', '_'), ignoreCase = true) }) { o ->
+                            Text(
+                                short(o),
+                                color = if (o == value) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    open = false
+                                    onPick(o)
+                                }.padding(vertical = 10.dp),
+                            )
+                        }
+                    }
+                }
+            },
+        )
+    }
+}
+
+/** Os 4 blocos da borda (toque põe o metatile escolhido) e o botão que mostra a borda no mapa. */
+@Composable
+private fun BorderField(vm: MapsViewModel) {
+    val v = vm.view ?: return
+    val img = remember(v, vm.revision) { vm.borderImage(v) }
+    Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Canvas(
+            Modifier
+                .size(72.dp)
+                .pointerInput(v) {
+                    detectTapGestures { p -> vm.setBorder((if (p.y > size.height / 2) 2 else 0) + (if (p.x > size.width / 2) 1 else 0)) }
+                },
+        ) {
+            drawImage(img, dstSize = IntSize(size.width.toInt(), size.height.toInt()), filterQuality = FilterQuality.None)
+            drawLine(Color.White, Offset(size.width / 2, 0f), Offset(size.width / 2, size.height))
+            drawLine(Color.White, Offset(0f, size.height / 2), Offset(size.width, size.height / 2))
+        }
+        Text(
+            if (vm.showBorder) "Ocultar\nbordas" else "Ver\nbordas",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier
+                .padding(start = 10.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.primaryContainer)
+                .clickable { vm.showBorder = !vm.showBorder }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        )
+    }
+}
 
 @Composable
 private fun MetatilePanel(vm: MapsViewModel) {
     val sheet = vm.view?.sheet
+    val haptic = LocalHapticFeedback.current
     Column(Modifier.fillMaxSize()) {
-        Text("Metatiles", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 8.dp, top = 8.dp, end = 8.dp))
         if (sheet == null) {
             Text("Abra um mapa para ver os metatiles.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
         } else {
+            BorderField(vm)
             val sel = vm.selectedMetatile
             Text(
                 "ID %d  (0x%03X)".format(sel, sel),
@@ -497,11 +950,48 @@ private fun MetatilePanel(vm: MapsViewModel) {
                             .width(with(dens) { wPx.toDp() })
                             .height(with(dens) { hPx.toDp() })
                             .pointerInput(sheet, cell) {
-                                detectTapGestures { p ->
-                                    val col = (p.x / (16f * cell)).toInt()
-                                    val row = (p.y / (16f * cell)).toInt()
-                                    val id = row * sheet.cols + col
-                                    if (col in 0 until sheet.cols && id < sheet.total) vm.selectedMetatile = id
+                                val rows = (sheet.total + sheet.cols - 1) / sheet.cols
+                                fun at(p: Offset) = IntOffset(
+                                    floor(p.x / (16f * cell)).toInt().coerceIn(0, sheet.cols - 1),
+                                    floor(p.y / (16f * cell)).toInt().coerceIn(0, rows - 1),
+                                )
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val start = at(down.position)
+                                    var tap = false
+                                    // null = passou 1 s parado; qualquer retorno = soltou ou começou a rolar
+                                    val early = withTimeoutOrNull(LONG_PRESS_MS) {
+                                        while (true) {
+                                            val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                            if (c.isConsumed || (c.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                                            if (!c.pressed) {
+                                                tap = true
+                                                break
+                                            }
+                                        }
+                                    }
+                                    if (early != null) {
+                                        if (tap && start.y * sheet.cols + start.x < sheet.total) {
+                                            vm.selectedMetatile = start.y * sheet.cols + start.x
+                                            if (vm.tool == MapTool.SELECT) vm.copyFromSheet(start.x, start.y, start.x, start.y)
+                                        }
+                                        return@awaitEachGesture
+                                    }
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    vm.tool = MapTool.SELECT
+                                    var stop = start
+                                    vm.copyFromSheet(start.x, start.y, stop.x, stop.y)
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val c = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        val now = at(c.position)
+                                        c.consume()
+                                        if (now != stop) {
+                                            stop = now
+                                            vm.copyFromSheet(start.x, start.y, stop.x, stop.y)
+                                        }
+                                        if (!c.pressed) break
+                                    }
                                 }
                             },
                     ) {
@@ -525,6 +1015,13 @@ private fun MetatilePanel(vm: MapsViewModel) {
                         val tl = Offset((sel % sheet.cols) * cs, (sel / sheet.cols) * cs)
                         drawRect(Color.Black, tl, Size(cs, cs), style = Stroke(width = 4f))
                         drawRect(Color.White, tl, Size(cs, cs), style = Stroke(width = 2f))
+                        val st = vm.stamp
+                        if (vm.tool == MapTool.SELECT && st != null && !st.fromMap) {
+                            val at = Offset(st.col * cs, st.row * cs)
+                            val area = Size(st.w * cs, st.h * cs)
+                            drawRect(Color.Black, at, area, style = Stroke(width = 6f))
+                            drawRect(Color.Cyan, at, area, style = Stroke(width = 3f))
+                        }
                     }
                 }
             }

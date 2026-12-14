@@ -47,7 +47,73 @@ class LayoutInfo(
     val blockdata: String,
 )
 
+class MapConnection(val direction: String, val mapId: String, val offset: Int)
+
+/** Faixa do vizinho, em blocos: posição (bx,by) no mapa atual, tamanho e origem no vizinho. */
+class StripSpec(val bx: Int, val by: Int, val w: Int, val h: Int, val cropX: Int, val cropY: Int)
+
 object MapParsers {
+    /** Balde: troca o metatile da área contígua (4 lados), mantendo colisão/elevação. Devolve os blocos mudados. */
+    fun floodFill(blocks: IntArray, w: Int, h: Int, x: Int, y: Int, value: Int, mask: Int = 0x3FF): List<Int> {
+        val from = blocks[y * w + x] and mask
+        if (from == value) return emptyList()
+        val changed = ArrayList<Int>()
+        val stack = ArrayList<Int>()
+        fun visit(i: Int) {
+            if (blocks[i] and mask != from) return
+            blocks[i] = (blocks[i] and mask.inv() and 0xFFFF) or value
+            changed.add(i)
+            stack.add(i)
+        }
+        visit(y * w + x)
+        while (stack.isNotEmpty()) {
+            val i = stack.removeAt(stack.size - 1)
+            if (i % w > 0) visit(i - 1)
+            if (i % w < w - 1) visit(i + 1)
+            if (i >= w) visit(i - w)
+            if (i < w * (h - 1)) visit(i + w)
+        }
+        return changed
+    }
+
+    /** Troca o texto de "key" sem reformatar o arquivo. Com id, só dentro do objeto que tem esse "id". */
+    fun setJsonString(text: String, key: String, value: String, id: String? = null): String {
+        var from = 0
+        var to = text.length
+        if (id != null) {
+            val m = Regex("\"id\"\\s*:\\s*\"" + Regex.escape(id) + "\"").find(text) ?: throw MapLoadException("Não achei $id.")
+            from = text.lastIndexOf('{', m.range.first)
+            to = text.indexOf('}', m.range.last)
+        }
+        val g = Regex("\"" + key + "\"\\s*:\\s*\"([^\"]*)\"").find(text.substring(from, to))?.groups?.get(1)
+            ?: throw MapLoadException("Não achei o campo $key.")
+        return text.replaceRange(from + g.range.first, from + g.range.last + 1, value)
+    }
+
+    fun connections(map: Map<String, Any?>): List<MapConnection> =
+        map["connections"].asList()?.mapNotNull { e ->
+            val o = e.asObj() ?: return@mapNotNull null
+            val d = o["direction"] as? String ?: return@mapNotNull null
+            val id = o["map"] as? String ?: return@mapNotNull null
+            MapConnection(d, id, (o["offset"] as? Double)?.toInt() ?: 0)
+        } ?: emptyList()
+
+    fun strip(c: MapConnection, w: Int, h: Int, cw: Int, ch: Int, depth: Int = 2): StripSpec? {
+        val side = c.direction == "left" || c.direction == "right"
+        if (!side && c.direction != "up" && c.direction != "down") return null
+        val from = maxOf(0, c.offset)
+        val len = minOf(if (side) h else w, c.offset + if (side) ch else cw) - from
+        val d = minOf(depth, if (side) cw else ch)
+        if (len <= 0 || d <= 0) return null
+        val src = from - c.offset
+        return when (c.direction) {
+            "left" -> StripSpec(-d, from, d, len, cw - d, src)
+            "right" -> StripSpec(w, from, d, len, 0, src)
+            "up" -> StripSpec(from, -d, len, d, src, ch - d)
+            else -> StripSpec(from, h, len, d, src, 0)
+        }
+    }
+
     fun mapGroups(text: String): List<MapGroup> {
         val root = MiniJson.parse(text).asObj() ?: throw MapLoadException("map_groups.json inválido")
         val order = root["group_order"].asList()?.mapNotNull { it as? String } ?: root.keys.toList()
@@ -125,6 +191,13 @@ class TilesetLoader(private val files: ProjectFiles, private val cfg: ProjectCfg
         return t
     }
 
+    /** Nomes dos tilesets do headers.h: (primários, secundários). */
+    fun names(): Pair<List<String>, List<String>> {
+        val all = Regex("struct\\s+Tileset\\s+(\\w+)\\s*=\\s*\\{(.*?)\\}\\s*;", RegexOption.DOT_MATCHES_ALL).findAll(headers).toList()
+        val (sec, pri) = all.partition { Regex("isSecondary\\s*=\\s*TRUE").containsMatchIn(it.groupValues[2]) }
+        return pri.map { it.groupValues[1] } to sec.map { it.groupValues[1] }
+    }
+
     private fun read(label: String, secondary: Boolean): Tileset {
         val members = HashMap<String, String>()
         Regex("struct\\s+Tileset\\s+" + Regex.escape(label) + "\\s*=\\s*\\{(.*?)\\}\\s*;", RegexOption.DOT_MATCHES_ALL)
@@ -175,7 +248,7 @@ class TilesetLoader(private val files: ProjectFiles, private val cfg: ProjectCfg
     private fun incbinArray(text: String, symbol: String): List<String> {
         val body = Regex("\\b" + Regex.escape(symbol) + "\\s*\\[[^\\]]*\\]\\s*\\[[^\\]]*\\]\\s*=\\s*\\{(.*?)\\}\\s*;", RegexOption.DOT_MATCHES_ALL)
             .find(text)?.groupValues?.get(1) ?: return emptyList()
-        return Regex("\"([^\"]+)\"").findAll(body).map { it.groupValues[1] }.toList()
+        return Regex("(?:INCBIN|INCGFX)_[US]\\d+\\(\\s*\"([^\"]+)\"").findAll(body).map { it.groupValues[1] }.toList()
     }
 
     /** tiles.4bpp.lz -> tiles.png, 00.gbapal -> 00.pal */
@@ -273,6 +346,16 @@ class MapRenderer(val cfg: ProjectCfg, val primary: Tileset?, val secondary: Til
             by += ch
         }
         return out
+    }
+
+    fun renderCrop(blocks: IntArray, mapW: Int, s: StripSpec): IntArray {
+        val wPx = s.w * 16
+        val px = IntArray(wPx * s.h * 16)
+        for (y in 0 until s.h) for (x in 0 until s.w) {
+            val mt = metatile(blocks[(s.cropY + y) * mapW + s.cropX + x] and 0x3FF)
+            for (r in 0 until 16) System.arraycopy(mt, r * 16, px, (y * 16 + r) * wPx + x * 16, 16)
+        }
+        return px
     }
 
     /** Todos os metatiles (primarios + secundarios) em grade, como o seletor do Porymap. */

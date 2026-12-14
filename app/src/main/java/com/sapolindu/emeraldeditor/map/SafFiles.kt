@@ -32,6 +32,13 @@ class SafFiles(private val cr: ContentResolver, private val tree: Uri) : Project
         return id
     }
 
+    fun writeBytes(path: String, bytes: ByteArray) {
+        val id = find(path) ?: throw MapLoadException("Não achei $path.")
+        val out = cr.openOutputStream(D.buildDocumentUriUsingTree(tree, id), "wt")
+            ?: throw MapLoadException("Não consegui gravar $path.")
+        out.use { it.write(bytes) }
+    }
+
     override fun readBytes(path: String): ByteArray? {
         val id = find(path) ?: return null
         return try {

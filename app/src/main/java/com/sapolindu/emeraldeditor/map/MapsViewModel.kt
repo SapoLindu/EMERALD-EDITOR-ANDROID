@@ -3,7 +3,9 @@ package com.sapolindu.emeraldeditor.map
 import android.app.Application
 import android.graphics.Bitmap
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -16,14 +18,32 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 
 /** Um pedaço (até 64x64 blocos) do mapa já desenhado. bx/by em blocos. */
-class MapChunk(val bx: Int, val by: Int, val wPx: Int, val hPx: Int, val image: ImageBitmap)
+class MapChunk(val bx: Int, val by: Int, val wPx: Int, val hPx: Int, val bitmap: Bitmap) {
+    val image: ImageBitmap = bitmap.asImageBitmap()
+}
+
+enum class PanelTab(val title: String) { TILES("Tiles"), COLLISION("Colisão"), PREFABS("Prefabs"), DATA("Dados") }
+
+enum class MapTool { MOVE, PENCIL, FILL, PICKER, SELECT }
+
+/**
+ * Área de transferência. values: -1 = vazio. Copiada do mapa leva colisão/elevação (fromMap);
+ * escolhida no painel de tiles leva só o metatile. col/row: posição no painel.
+ */
+class Stamp(val w: Int, val h: Int, val values: IntArray, val fromMap: Boolean, val col: Int = 0, val row: Int = 0)
 
 /** Todos os metatiles (primário + secundário) em grade, para o painel da direita. */
 class MetatileSheet(val image: ImageBitmap, val cols: Int, val total: Int, val primaryCount: Int)
 
-class MapView(val name: String, val layout: LayoutInfo, val chunks: List<MapChunk>, val sheet: MetatileSheet) {
+class ConnStrip(val mapName: String, val spec: StripSpec, val image: ImageBitmap)
+
+class MapView(val name: String, val layout: LayoutInfo, val chunks: List<MapChunk>, val sheet: MetatileSheet, val strips: List<ConnStrip>,
+    val blocks: IntArray, val renderer: MapRenderer,
+    val border: IntArray) {
     val wPx: Int get() = layout.width * 16
     val hPx: Int get() = layout.height * 16
 }
@@ -44,6 +64,11 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
     var selectedMetatile by mutableIntStateOf(0)
 
     private var loadedUri: Uri? = null
+    var tool by mutableStateOf(MapTool.MOVE)
+    /** Muda a cada edição para a tela redesenhar. */
+    var revision by mutableIntStateOf(0); private set
+    /** Mapas editados (só na memória, ainda não grava no projeto), por caminho do map.bin. */
+    private val edited = ConcurrentHashMap<String, IntArray>()
     private var files: SafFiles? = null
     private var cfg = ProjectCfg(false, false)
     private var layouts: Map<String, LayoutInfo> = emptyMap()
@@ -56,9 +81,305 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Session>?): Boolean = size > 6
     }
 
+    /** Ações que o desfazer entende. */
+    private sealed class Edit
+    private class Blocks(val path: String, val idx: IntArray, val before: IntArray, val after: IntArray) : Edit()
+    private class Border(val path: String, val before: IntArray, val after: IntArray) : Edit()
+    private class MapLayout(val map: String, val before: String, val after: String) : Edit()
+    private class Tilesets(val id: String, val before: Pair<String, String>, val after: Pair<String, String>) : Edit()
+    private class History { val undo = ArrayList<Edit>(); val redo = ArrayList<Edit>() }
+
+    // Sem limite de tamanho; um histórico por mapa, mantido ao trocar de mapa e depois de salvar.
+    private val histories = HashMap<String, History>()
+    private var pendingMap = ""
+    private val mapLayout = ConcurrentHashMap<String, String>()
+    private val tilesets = ConcurrentHashMap<String, Pair<String, String>>()
+    private val borders = ConcurrentHashMap<String, IntArray>()
+    private val savedLayout = HashMap<String, String>()
+    private val savedTilesets = HashMap<String, Pair<String, String>>()
+    private val savedBorders = HashMap<String, IntArray>()
+    var showBorder by mutableStateOf(false)
+    var layoutIds by mutableStateOf<List<String>>(emptyList()); private set
+    var tilesetNames by mutableStateOf(emptyList<String>() to emptyList<String>()); private set
+
+    private fun toast(text: String) = Toast.makeText(getApplication<Application>(), text, Toast.LENGTH_LONG).show()
+
+    private fun push(map: String, e: Edit) {
+        val h = histories.getOrPut(map) { History() }
+        h.undo.add(e)
+        h.redo.clear()
+    }
+
+    private fun applyData(e: Edit, back: Boolean) {
+        if (e is MapLayout) mapLayout[e.map] = if (back) e.before else e.after
+        if (e is Tilesets) tilesets[e.id] = if (back) e.before else e.after
+    }
+
+    fun setLayout(id: String) {
+        val v = view ?: return
+        if (id == v.layout.id || mapBusy) return
+        savedLayout.getOrPut(v.name) { v.layout.id }
+        change(MapLayout(v.name, v.layout.id, id))
+    }
+
+    fun setTilesets(primary: String, secondary: String) {
+        val l = view?.layout ?: return
+        val old = l.primary to l.secondary
+        if (old == primary to secondary || mapBusy) return
+        savedTilesets.getOrPut(l.id) { old }
+        change(Tilesets(l.id, old, primary to secondary))
+    }
+
+    /** Só registra a troca se o mapa abrir com os dados novos; senão volta ao que era. */
+    private fun change(e: Edit) {
+        endStroke()
+        val name = view?.name ?: return
+        applyData(e, false)
+        mapBusy = true
+        job = viewModelScope.launch {
+            try {
+                view = withContext(Dispatchers.IO) { build(name) }
+                push(name, e)
+            } catch (ex: CancellationException) {
+                applyData(e, true)
+                throw ex
+            } catch (ex: Exception) {
+                applyData(e, true)
+                toast("Não deu para trocar: ${ex.message}")
+            }
+            mapBusy = false
+            refresh()
+        }
+    }
+
+    /** Põe o metatile escolhido num dos 4 blocos da borda (0..3). */
+    fun setBorder(i: Int) {
+        val v = view ?: return
+        val value = (v.border[i] and 0xFC00) or selectedMetatile
+        if (mapBusy || selectedMetatile >= v.sheet.total || value == v.border[i]) return
+        endStroke()
+        val old = v.border.copyOf()
+        savedBorders.getOrPut(v.layout.border) { old }
+        v.border[i] = value
+        borders[v.layout.border] = v.border
+        push(v.name, Border(v.layout.border, old, v.border.copyOf()))
+        revision++
+        refresh()
+    }
+
+    fun borderImage(v: MapView): ImageBitmap {
+        val bmp = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+        v.border.forEachIndexed { i, b -> bmp.setPixels(v.renderer.metatile(b and 0x3FF), 0, 16, i % 2 * 16, i / 2 * 16, 16, 16) }
+        return bmp.asImageBitmap()
+    }
+
+    private val saved = HashMap<String, IntArray>()
+    private val pending = LinkedHashMap<Int, Int>()
+    private var pendingPath = ""
+    var canUndo by mutableStateOf(false); private set
+    var canRedo by mutableStateOf(false); private set
+    var unsaved by mutableStateOf(false); private set
+    private var saving = false
+
+    private fun refresh() {
+        val h = view?.let { histories[it.name] }
+        canUndo = h?.undo?.isNotEmpty() == true
+        canRedo = h?.redo?.isNotEmpty() == true
+        unsaved = saved.any { (path, old) -> edited[path]?.contentEquals(old) == false } ||
+            savedBorders.any { (path, old) -> borders[path]?.contentEquals(old) == false } ||
+            savedLayout.any { (map, old) -> mapLayout[map] != old } ||
+            savedTilesets.any { (id, old) -> tilesets[id] != old }
+    }
+
+    private fun track(path: String, i: Int, before: Int) {
+        if (pendingPath != path) endStroke()
+        pendingPath = path
+        pendingMap = view?.name ?: ""
+        pending.getOrPut(i) { before }
+    }
+
+    /** Fecha a ação em andamento como um passo do desfazer. */
+    fun endStroke() {
+        val now = edited[pendingPath]
+        if (pending.isNotEmpty() && now != null) {
+            val idx = pending.keys.toIntArray()
+            push(pendingMap, Blocks(pendingPath, idx, pending.values.toIntArray(), IntArray(idx.size) { now[idx[it]] }))
+        }
+        pending.clear()
+        refresh()
+    }
+
+    fun undo() = step(true)
+
+    fun redo() = step(false)
+
+    private fun step(back: Boolean) {
+        endStroke()
+        val v = view ?: return
+        if (mapBusy) return
+        val h = histories[v.name] ?: return
+        val from = if (back) h.undo else h.redo
+        if (from.isEmpty()) return
+        val e = from.removeAt(from.size - 1)
+        ;(if (back) h.redo else h.undo).add(e)
+        when (e) {
+            is Blocks -> {
+                val target = edited[e.path] ?: return
+                val values = if (back) e.before else e.after
+                e.idx.forEachIndexed { n, i -> target[i] = values[n] }
+                if (e.path == v.layout.blockdata) redraw(v, e.idx.toList())
+            }
+            is Border -> {
+                borders[e.path]?.let { (if (back) e.before else e.after).copyInto(it) }
+                revision++
+            }
+            else -> {
+                applyData(e, back)
+                open(v.name)
+            }
+        }
+        refresh()
+    }
+
+    private fun u16(old: ByteArray, data: IntArray): ByteArray {
+        val out = old.copyOf(maxOf(old.size, data.size * 2))
+        data.forEachIndexed { i, b ->
+            out[i * 2] = b.toByte()
+            out[i * 2 + 1] = (b shr 8).toByte()
+        }
+        return out
+    }
+
+    /** Grava tudo que mudou: map.bin, border.bin, map.json (layout) e layouts.json (tilesets). */
+    fun save() {
+        endStroke()
+        val f = files ?: return
+        if (saving || !unsaved) return
+        val blocks = saved.keys.mapNotNull { p -> edited[p]?.takeIf { !it.contentEquals(saved[p]) }?.let { p to it.copyOf() } }
+        val edges = savedBorders.keys.mapNotNull { p -> borders[p]?.takeIf { !it.contentEquals(savedBorders[p]) }?.let { p to it.copyOf() } }
+        val maps = savedLayout.keys.mapNotNull { m -> mapLayout[m]?.takeIf { it != savedLayout[m] }?.let { m to it } }
+        val sets = savedTilesets.keys.mapNotNull { id -> tilesets[id]?.takeIf { it != savedTilesets[id] }?.let { id to it } }
+        saving = true
+        viewModelScope.launch {
+            var text = "Salvo"
+            try {
+                withContext(Dispatchers.IO) {
+                    fun read(p: String) = f.readBytes(p) ?: throw MapLoadException("Não consegui ler $p.")
+                    for ((p, d) in blocks + edges) f.writeBytes(p, u16(read(p), d))
+                    for ((m, id) in maps) {
+                        val p = "data/maps/$m/map.json"
+                        f.writeBytes(p, MapParsers.setJsonString(String(read(p)), "layout", id).toByteArray())
+                    }
+                    if (sets.isNotEmpty()) {
+                        val p = "data/layouts/layouts.json"
+                        var json = String(read(p))
+                        for ((id, t) in sets) {
+                            json = MapParsers.setJsonString(json, "primary_tileset", t.first, id)
+                            json = MapParsers.setJsonString(json, "secondary_tileset", t.second, id)
+                        }
+                        f.writeBytes(p, json.toByteArray())
+                    }
+                }
+                saved.putAll(blocks)
+                savedBorders.putAll(edges)
+                savedLayout.putAll(maps)
+                savedTilesets.putAll(sets)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                text = "Erro ao salvar: ${e.message}"
+            }
+            saving = false
+            refresh()
+            toast(text)
+        }
+    }
+
+    var stamp by mutableStateOf<Stamp?>(null)
+
+    // A aba Colisão muda o que as ferramentas editam, como no editor de PC (padrões: colisão 0, elevação 3)
+    var tab by mutableStateOf(PanelTab.TILES)
+    val collisionMode: Boolean get() = tab == PanelTab.COLLISION
+    var collision by mutableIntStateOf(0)
+    var elevation by mutableIntStateOf(3)
+    var opacity by mutableFloatStateOf(0.5f)
+    private val permission: Int get() = (collision shl 10) or (elevation shl 12)
+
+    fun copyFromMap(x0: Int, y0: Int, x1: Int, y1: Int) {
+        val v = view ?: return
+        val x = minOf(x0, x1)
+        val y = minOf(y0, y1)
+        val w = abs(x1 - x0) + 1
+        val h = abs(y1 - y0) + 1
+        val values = IntArray(w * h) { v.blocks[(y + it / w) * v.layout.width + x + it % w] }
+        stamp = Stamp(w, h, values, true)
+        selectedMetatile = values[0] and 0x3FF
+    }
+
+    fun copyFromSheet(c0: Int, r0: Int, c1: Int, r1: Int) {
+        val sheet = view?.sheet ?: return
+        val c = minOf(c0, c1)
+        val r = minOf(r0, r1)
+        val w = abs(c1 - c0) + 1
+        val h = abs(r1 - r0) + 1
+        val values = IntArray(w * h) {
+            val id = (r + it / w) * sheet.cols + c + it % w
+            if (id < sheet.total) id else -1
+        }
+        stamp = Stamp(w, h, values, false, c, r)
+        if (values[0] >= 0) selectedMetatile = values[0]
+    }
+
+    /** Desenho da seleção com os tilesets do mapa aberto (a prévia que segue o dedo). */
+    fun stampImage(v: MapView, s: Stamp): ImageBitmap {
+        val bmp = Bitmap.createBitmap(s.w * 16, s.h * 16, Bitmap.Config.ARGB_8888)
+        s.values.forEachIndexed { i, value ->
+            if (value >= 0) bmp.setPixels(v.renderer.metatile(value and 0x3FF), 0, 16, i % s.w * 16, i / s.w * 16, 16, 16)
+        }
+        return bmp.asImageBitmap()
+    }
+
+    /** Cola a seleção com o canto superior esquerdo em (x,y). Conta como um passo do desfazer. */
+    fun paste(x: Int, y: Int) {
+        val v = view ?: return
+        val s = stamp ?: return
+        if (mapBusy) return
+        endStroke()
+        val changed = ArrayList<Int>()
+        s.values.forEachIndexed { n, value ->
+            val tx = x + n % s.w
+            val ty = y + n / s.w
+            if (value < 0 || (value and 0x3FF) >= v.sheet.total) return@forEachIndexed
+            if (tx !in 0 until v.layout.width || ty !in 0 until v.layout.height) return@forEachIndexed
+            val i = ty * v.layout.width + tx
+            val new = if (s.fromMap) value else (v.blocks[i] and 0xFC00) or value
+            if (v.blocks[i] == new) return@forEachIndexed
+            saved.getOrPut(v.layout.blockdata) { v.blocks.copyOf() }
+            track(v.layout.blockdata, i, v.blocks[i])
+            v.blocks[i] = new
+            changed.add(i)
+        }
+        redraw(v, changed)
+        endStroke()
+    }
+
     fun load(uri: Uri) {
         if (loadedUri == uri) return
         loadedUri = uri
+        edited.clear()
+        stamp = null
+        histories.clear()
+        mapLayout.clear()
+        tilesets.clear()
+        borders.clear()
+        savedLayout.clear()
+        savedTilesets.clear()
+        savedBorders.clear()
+        saved.clear()
+        pending.clear()
+        refresh()
+        view = null
+        selected = ""
         val f = SafFiles(getApplication<Application>().contentResolver, uri)
         files = f
         busy = true
@@ -79,6 +400,8 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                 layouts = data.third
                 loader = TilesetLoader(f, cfg)
                 groups = data.second
+                layoutIds = data.third.keys.toList()
+                tilesetNames = withContext(Dispatchers.IO) { TilesetLoader(f, cfg).names() }
                 expanded = data.second.take(1).map { it.label }.toSet()
             } catch (e: CancellationException) {
                 throw e
@@ -108,33 +431,132 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                 message = e.message ?: e.javaClass.simpleName
             }
             mapBusy = false
+            refresh()
         }
     }
 
-    private fun build(name: String): MapView {
+    private fun mapJson(name: String): Map<String, Any?> {
         val f = files ?: throw MapLoadException("Projeto não carregado.")
-        val ld = loader ?: throw MapLoadException("Projeto não carregado.")
-        val mapJson = MiniJson.parse(
-            f.readText("data/maps/$name/map.json") ?: throw MapLoadException("Não achei data/maps/$name/map.json.")
-        ).asObj() ?: throw MapLoadException("data/maps/$name/map.json inválido.")
-        val layoutId = mapJson["layout"] as? String ?: throw MapLoadException("O map.json de $name não tem \"layout\".")
-        val layout = layouts[layoutId] ?: throw MapLoadException("O layout $layoutId não está em layouts.json.")
-        if (layout.width <= 0 || layout.height <= 0) throw MapLoadException("O layout $layoutId tem tamanho inválido.")
+        val text = f.readText("data/maps/$name/map.json") ?: throw MapLoadException("Não achei data/maps/$name/map.json.")
+        return MiniJson.parse(text).asObj() ?: throw MapLoadException("data/maps/$name/map.json inválido.")
+    }
 
-        val session = synchronized(sessions) {
+    private fun layoutOf(name: String, json: Map<String, Any?>): LayoutInfo {
+        val id = mapLayout[name] ?: json["layout"] as? String ?: throw MapLoadException("O map.json de $name não tem \"layout\".")
+        var layout = layouts[id] ?: throw MapLoadException("O layout $id não está em layouts.json.")
+        tilesets[id]?.let { (p, s) ->
+            layout = LayoutInfo(layout.id, layout.name, layout.width, layout.height, p, s, layout.border, layout.blockdata)
+        }
+        if (layout.width <= 0 || layout.height <= 0) throw MapLoadException("O layout $id tem tamanho inválido.")
+        return layout
+    }
+
+    private fun sessionOf(layout: LayoutInfo): Session {
+        val ld = loader ?: throw MapLoadException("Projeto não carregado.")
+        return synchronized(sessions) {
             sessions.getOrPut(layout.primary + "|" + layout.secondary) {
-                val p = ld.load(layout.primary, false)
-                val s = ld.load(layout.secondary, true)
-                val r = MapRenderer(cfg, p, s)
+                val r = MapRenderer(cfg, ld.load(layout.primary, false), ld.load(layout.secondary, true))
                 val sh = r.renderSheet()
                 Session(r, MetatileSheet(bitmap(sh.pixels, sh.wPx, sh.hPx), sh.cols, sh.total, cfg.primaryMetatiles))
             }
         }
+    }
 
-        val blocks = MapParsers.blocks(f.readBytes(layout.blockdata), layout.width * layout.height)
-        val chunks = session.renderer.renderMap(layout.width, layout.height, blocks)
-            .map { MapChunk(it.bx, it.by, it.wPx, it.hPx, bitmap(it.pixels, it.wPx, it.hPx)) }
-        return MapView(name, layout, chunks, session.sheet)
+    private fun blocksOf(l: LayoutInfo) =
+        edited[l.blockdata] ?: MapParsers.blocks(files?.readBytes(l.blockdata), l.width * l.height)
+
+    private fun build(name: String): MapView {
+        val json = mapJson(name)
+        val layout = layoutOf(name, json)
+        val session = sessionOf(layout)
+        val blocks = blocksOf(layout)
+        val chunks = session.renderer.renderMap(layout.width, layout.height, blocks).map {
+            val bmp = Bitmap.createBitmap(it.wPx, it.hPx, Bitmap.Config.ARGB_8888)
+            bmp.setPixels(it.pixels, 0, it.wPx, 0, 0, it.wPx, it.hPx)
+            MapChunk(it.bx, it.by, it.wPx, it.hPx, bmp)
+        }
+
+        // MAP_PETALBURG_CITY -> PetalburgCity (compara só letras e números)
+        fun key(s: String) = s.uppercase().filter { it.isLetterOrDigit() }
+        val names = groups.flatMap { it.maps }.associateBy { key(it) }
+        val strips = MapParsers.connections(json).mapNotNull { c ->
+            try {
+                val other = names[key(c.mapId.removePrefix("MAP_"))] ?: return@mapNotNull null
+                val l = layoutOf(other, mapJson(other))
+                val spec = MapParsers.strip(c, layout.width, layout.height, l.width, l.height) ?: return@mapNotNull null
+                val px = sessionOf(l).renderer.renderCrop(blocksOf(l), l.width, spec)
+                ConnStrip(other, spec, bitmap(px, spec.w * 16, spec.h * 16))
+            } catch (e: Exception) {
+                null // uma conexão com problema não impede de abrir o mapa
+            }
+        }
+        return MapView(name, layout, chunks, session.sheet, strips, blocks, session.renderer,
+            borders[layout.border] ?: MapParsers.blocks(files?.readBytes(layout.border), 4))
+    }
+
+    /** Pincel: pinta a linha de blocos entre dois pontos (para o arraste não deixar buracos). */
+    fun paint(x0: Int, y0: Int, x1: Int, y1: Int) {
+        val v = view ?: return
+        val id = selectedMetatile
+        val paintCollision = collisionMode
+        if (mapBusy || (!paintCollision && id >= v.sheet.total)) return
+        val steps = maxOf(abs(x1 - x0), abs(y1 - y0), 1)
+        val changed = ArrayList<Int>()
+        for (s in 0..steps) {
+            val x = x0 + (x1 - x0) * s / steps
+            val y = y0 + (y1 - y0) * s / steps
+            if (x !in 0 until v.layout.width || y !in 0 until v.layout.height) continue
+            val i = y * v.layout.width + x
+            val new = if (paintCollision) (v.blocks[i] and 0x3FF) or permission else (v.blocks[i] and 0xFC00) or id
+            if (v.blocks[i] == new) continue
+            saved.getOrPut(v.layout.blockdata) { v.blocks.copyOf() }
+            track(v.layout.blockdata, i, v.blocks[i])
+            v.blocks[i] = new
+            changed.add(i)
+        }
+        redraw(v, changed)
+    }
+
+    fun fill(x: Int, y: Int) {
+        val v = view ?: return
+        val id = selectedMetatile
+        if (mapBusy || (!collisionMode && id >= v.sheet.total) || x !in 0 until v.layout.width || y !in 0 until v.layout.height) return
+        endStroke()
+        val old = v.blocks.copyOf()
+        val changed = MapParsers.floodFill(
+            v.blocks, v.layout.width, v.layout.height, x, y,
+            if (collisionMode) permission else id,
+            if (collisionMode) 0xFC00 else 0x3FF,
+        )
+        if (changed.isEmpty()) return
+        saved.getOrPut(v.layout.blockdata) { old }
+        for (i in changed) track(v.layout.blockdata, i, old[i])
+        redraw(v, changed)
+        endStroke()
+    }
+
+    fun pick(x: Int, y: Int) {
+        val v = view ?: return
+        if (x !in 0 until v.layout.width || y !in 0 until v.layout.height) return
+        val block = v.blocks[y * v.layout.width + x]
+        if (collisionMode) {
+            collision = (block shr 10) and 3
+            elevation = (block shr 12) and 15
+        } else {
+            selectedMetatile = block and 0x3FF
+        }
+    }
+
+    private fun redraw(v: MapView, changed: List<Int>) {
+        if (changed.isEmpty()) return
+        edited[v.layout.blockdata] = v.blocks
+        for (i in changed) {
+            val x = i % v.layout.width
+            val y = i / v.layout.width
+            val c = v.chunks.first { x >= it.bx && x < it.bx + it.wPx / 16 && y >= it.by && y < it.by + it.hPx / 16 }
+            c.bitmap.setPixels(v.renderer.metatile(v.blocks[i] and 0x3FF), 0, 16, (x - c.bx) * 16, (y - c.by) * 16, 16, 16)
+        }
+        revision++
     }
 
     private fun bitmap(px: IntArray, w: Int, h: Int): ImageBitmap =
