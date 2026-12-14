@@ -65,6 +65,8 @@ fun AppRoot(vm: AppViewModel) {
             PokemonScreen(vm.projectUri!!, vm::backToHome)
         } else if (s.section == HomeSection.MOVES && vm.projectUri != null) {
             MovesScreen(vm.projectUri!!, vm::backToHome)
+        } else if (s.section == HomeSection.ITEMS && vm.projectUri != null) {
+            ItemsScreen(vm.projectUri!!, vm::backToHome)
         } else if (s.section == HomeSection.OW_SPRITES && vm.projectUri != null) {
             OwScreen(vm.projectUri!!, vm::backToHome)
         } else SectionScreen(
