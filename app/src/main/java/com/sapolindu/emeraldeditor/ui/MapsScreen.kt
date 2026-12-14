@@ -8,7 +8,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
@@ -26,7 +25,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -35,16 +33,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import com.sapolindu.emeraldeditor.map.PanelTab
 import androidx.compose.material3.AlertDialog
@@ -100,9 +94,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sapolindu.emeraldeditor.map.MapsViewModel
 import kotlin.math.ceil
-import kotlin.math.exp
 import kotlin.math.floor
-import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -119,15 +111,14 @@ private const val MIN_CENTER_DP = 110f
  * lista de mapas | mapa (zoom, arrastar, pinça) | metatiles.
  * Os painéis laterais mudam de largura arrastando a barra e se escondem se encolhidos até o fim.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
     LaunchedEffect(uri) { vm.load(uri) }
     BackHandler(onBack = onExit)
 
     // -1 = ainda não mexeu: usa o padrão (telas largas mostram os dois painéis; celular em pé, só o mapa)
-    var leftState by rememberSaveable { mutableStateOf(-1f) }
-    var rightState by rememberSaveable { mutableStateOf(-1f) }
+    var leftState by rememberSaveable { mutableFloatStateOf(-1f) }
+    var rightState by rememberSaveable { mutableFloatStateOf(-1f) }
     val wide = LocalConfiguration.current.screenWidthDp >= 600
     val defLeft = if (wide) 180f else 0f
     val defRight = if (wide) 220f else 0f
@@ -188,9 +179,10 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
                 ) { actions() }
             }
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                val total = maxWidth.value
-                fun maxLeft() = max(0f, total - 2 * HANDLE_DP - MIN_CENTER_DP - curRight())
-                fun maxRight() = max(0f, total - 2 * HANDLE_DP - MIN_CENTER_DP - curLeft())
+                val maxW = this.maxWidth
+                val total = maxW.value
+                fun maxLeft() = max(0f, total - (2 * HANDLE_DP) - MIN_CENTER_DP - curRight())
+                fun maxRight() = max(0f, total - (2 * HANDLE_DP) - MIN_CENTER_DP - curLeft())
                 val lw = min(curLeft(), maxLeft())
                 val rw = min(curRight(), maxRight())
 
@@ -203,14 +195,12 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
                     PaneHandle(
                         onDelta = { d -> leftState = (curLeft() + d).coerceIn(0f, maxLeft()) },
                         onEnd = { if (curLeft() < MIN_PANEL_DP) leftState = 0f },
-                        onTap = { if (curLeft() <= 0f) leftState = min(190f, maxLeft()) },
-                    )
+                    ) { if (curLeft() <= 0f) leftState = min(190f, maxLeft()) }
                     Box(Modifier.weight(1f).fillMaxHeight()) { MapCenter(vm) }
                     PaneHandle(
                         onDelta = { d -> rightState = (curRight() - d).coerceIn(0f, maxRight()) },
                         onEnd = { if (curRight() < MIN_PANEL_DP) rightState = 0f },
-                        onTap = { if (curRight() <= 0f) rightState = min(230f, maxRight()) },
-                    )
+                    ) { if (curRight() <= 0f) rightState = min(230f, maxRight()) }
                     if (rw > 0f) {
                         Box(Modifier.width(rw.dp).fillMaxHeight()) {
                             if (rw >= MIN_PANEL_DP) RightPanel(vm)
@@ -357,7 +347,7 @@ private fun MapListPanel(vm: MapsViewModel) {
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            Text("${g.maps.size}", style = MaterialTheme.typography.bodySmall)
+                            Text(g.maps.size.toString(), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     if (g.label in vm.expanded) {
@@ -404,21 +394,14 @@ private fun MapCenter(vm: MapsViewModel) {
         if (v == null) return o
         val s = z * density
         val keep = 48f
-        val loX = -(v.wPx * s - keep)
+        val loX = -((v.wPx * s) - keep)
         val hiX = size.width - keep
-        val loY = -(v.hPx * s - keep)
+        val loY = -((v.hPx * s) - keep)
         val hiY = size.height - keep
         return Offset(
             o.x.coerceIn(min(loX, hiX), max(loX, hiX)),
             o.y.coerceIn(min(loY, hiY), max(loY, hiY)),
         )
-    }
-
-    fun zoomTo(target: Float, focus: Offset) {
-        val nz = target.coerceIn(MIN_ZOOM, MAX_ZOOM)
-        val r = nz / zoom
-        offset = clampOffset((offset - focus) * r + focus, nz)
-        zoom = nz
     }
 
     fun fit() {
@@ -770,7 +753,7 @@ private fun MapCenter(vm: MapsViewModel) {
 private fun RightPanel(vm: MapsViewModel) {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().height(36.dp).horizontalScroll(rememberScrollState())) {
-            PanelTab.values().forEach { t ->
+            PanelTab.entries.forEach { t ->
                 Box(
                     Modifier.fillMaxHeight()
                         .background(if (vm.tab == t) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
@@ -804,7 +787,7 @@ private fun CollisionPanel(vm: MapsViewModel) {
                 // Números das elevações
                 Column(Modifier.width(24.dp)) {
                     for (e in 0..15) Box(Modifier.height(44.dp), contentAlignment = Alignment.Center) {
-                        Text("$e", style = MaterialTheme.typography.labelMedium)
+                        Text(e.toString(), style = MaterialTheme.typography.labelMedium)
                     }
                 }
                 Canvas(
@@ -836,9 +819,9 @@ private fun DataPanel(vm: MapsViewModel) {
             Text("Abra um mapa.", style = MaterialTheme.typography.bodySmall)
         } else {
             val (primary, secondary) = vm.tilesetNames
-            Picker("Layout", l.id, vm.layoutIds) { vm.setLayout(it) }
-            Picker("Tileset primário", l.primary, primary) { vm.setTilesets(it, l.secondary) }
-            Picker("Tileset secundário", l.secondary, secondary) { vm.setTilesets(l.primary, it) }
+            MapPicker("Layout", l.id, vm.layoutIds) { vm.setLayout(it) }
+            MapPicker("Tileset primário", l.primary, primary) { vm.setTilesets(it, l.secondary) }
+            MapPicker("Tileset secundário", l.secondary, secondary) { vm.setTilesets(l.primary, it) }
             Text("${l.width}×${l.height} blocos", style = MaterialTheme.typography.bodySmall)
         }
     }
@@ -846,8 +829,8 @@ private fun DataPanel(vm: MapsViewModel) {
 
 /** Campo que abre uma lista com busca. */
 @Composable
-private fun Picker(label: String, value: String, options: List<String>, onPick: (String) -> Unit) {
-    var open by remember { mutableStateOf(false) }
+private fun MapPicker(label: String, value: String, options: List<String>, onPick: (String) -> Unit) {
+    var open by remember { mutableStateOf(value = false) }
     var query by remember { mutableStateOf("") }
     fun short(s: String) = s.removePrefix("gTileset_").removePrefix("LAYOUT_")
     Text(label, style = MaterialTheme.typography.labelMedium)
@@ -937,8 +920,9 @@ private fun MetatilePanel(vm: MapsViewModel) {
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
             )
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val maxW = this.maxWidth
                 val dens = LocalDensity.current
-                val availPx = with(dens) { maxWidth.toPx() }
+                val availPx = with(dens) { maxW.toPx() }
                 // Cada metatile tem 16 px; aumentar o painel aumenta o tamanho dos tiles (em passos inteiros).
                 val cell = max(1, floor(availPx / (sheet.cols * 16)).toInt())
                 val rows = ceil(sheet.total / sheet.cols.toFloat()).toInt()
