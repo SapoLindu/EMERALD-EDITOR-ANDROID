@@ -7,5 +7,5 @@ enum class HomeSection(val label: String, val emoji: String, val note: String = 
     OW_SPRITES("Sprites OW", "\uD83E\uDDCD"),
     MOVES("Moves", "\u2694\uFE0F"),
     ITEMS("Items", "\uD83C\uDF92"),
-    MAPS("Maps", "\uD83D\uDDFA\uFE0F", "Só no PC por enquanto"),
+    MAPS("Maps", "\uD83D\uDDFA\uFE0F"),
 }

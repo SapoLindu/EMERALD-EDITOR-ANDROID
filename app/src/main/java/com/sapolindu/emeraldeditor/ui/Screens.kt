@@ -69,6 +69,8 @@ fun AppRoot(vm: AppViewModel) {
             ItemsScreen(vm.projectUri!!, vm::backToHome)
         } else if (s.section == HomeSection.OW_SPRITES && vm.projectUri != null) {
             OwScreen(vm.projectUri!!, vm::backToHome)
+        } else if (s.section == HomeSection.MAPS && vm.projectUri != null) {
+            MapsScreen(vm.projectUri!!, vm::backToHome)
         } else SectionScreen(
             projectName = s.projectName,
             section = s.section,
