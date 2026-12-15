@@ -31,7 +31,7 @@ class MapChunk(val bx: Int, val by: Int, val wPx: Int, val hPx: Int, val bitmap:
 enum class PanelTab(val title: String) { TILES("Tiles"), COLLISION("Colisão"), PREFABS("Prefabs"), DATA("Dados") }
 
 /** EVENTS: modo Eventos. HEADER: modo Header (tela cheia, sem mapa). Nenhum dos dois desenha. */
-enum class MapTool { MOVE, PENCIL, FILL, PICKER, SELECT, EVENTS, HEADER }
+enum class MapTool { MOVE, PENCIL, FILL, PICKER, SELECT, EVENTS, HEADER, CONNECTIONS }
 
 /**
  * Área de transferência. values: -1 = vazio. Copiada do mapa leva colisão/elevação (fromMap);
@@ -83,9 +83,25 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Botão Map: volta ao modo Mapa (ferramenta Mover). */
     fun showMap() {
-        if (tool != MapTool.EVENTS && tool != MapTool.HEADER) return
+        if (tool != MapTool.EVENTS && tool != MapTool.HEADER && tool != MapTool.CONNECTIONS) return
         endObjStroke()
+        val fromConn = tool == MapTool.CONNECTIONS
         tool = MapTool.MOVE
+        // as faixas de vizinhos do mapa são montadas ao abrir: refaz se as conexões mudaram
+        if (fromConn && connsDirty && selected.isNotEmpty()) {
+            connsDirty = false
+            open(selected)
+        }
+    }
+
+    /** Botão Connections: abre o editor de conexões do mapa (aba Connections do Porymap). */
+    fun showConnections() {
+        if (tool == MapTool.CONNECTIONS) return
+        endStroke()
+        endObjStroke()
+        awaitingArea = null
+        stamp = null
+        tool = MapTool.CONNECTIONS
     }
 
     /** Botão Header: abre o formulário do cabeçalho do mapa (como o Header do Porymap). */
@@ -121,6 +137,8 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
     private class Tilesets(val id: String, val before: Pair<String, String>, val after: Pair<String, String>) : Edit()
     private class Objects(val map: String, val before: List<ObjEvent>, val after: List<ObjEvent>, val selBefore: Int, val selAfter: Int) : Edit()
     private class HeaderEdit(val map: String, val before: MapHeader, val after: MapHeader) : Edit()
+    /** Conexões: uma jogada pode mexer em vários mapas (o vizinho, com o espelho ligado). */
+    private class ConnEdit(val before: Map<String, List<MapConnection>>, val after: Map<String, List<MapConnection>>) : Edit()
     private class Evs(val map: String, val before: List<GEvent>, val after: List<GEvent>, val selBefore: Int, val selAfter: Int) : Edit()
     private class History { val undo = ArrayList<Edit>(); val redo = ArrayList<Edit>() }
 
@@ -161,6 +179,147 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         headerByMap[v.name] = h
         header = h
         refresh()
+    }
+
+    // ───────────────────────── Connections (conexões do map.json) ─────────────────────────
+
+    /** Conexões do mapa aberto (todas, inclusive dive/emerge). */
+    var conns by mutableStateOf<List<MapConnection>>(emptyList()); private set
+    var connSel by mutableIntStateOf(-1)
+    /** "Mirror connecting maps" do Porymap: a mesma mudança vai para o mapa vizinho. */
+    var mirrorConns by mutableStateOf(true)
+    private val connsByMap = HashMap<String, List<MapConnection>>()
+    private val savedConns = HashMap<String, List<MapConnection>>()
+    private var connsDirty = false
+
+    private class ConnTx(val lists: HashMap<String, List<MapConnection>>, val before: Map<String, List<MapConnection>>)
+
+    private fun connsOf(name: String): List<MapConnection> = connsByMap[name] ?: MapParsers.connections(mapJson(name))
+
+    /** Lê (fora da thread da tela) as conexões dos mapas envolvidos, roda [block] e registra o resultado como uma jogada do Desfazer. */
+    private fun connOp(extra: List<String?>, block: (ConnTx, String) -> Int?) {
+        val a = view?.name ?: return
+        val names = (listOf(a) + extra.filterNotNull()).distinct()
+        viewModelScope.launch {
+            val loaded = try {
+                withContext(Dispatchers.IO) { names.associateWith { n -> constOf(n); connsOf(n) } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Não consegui ler as conexões: ${e.message}")
+                return@launch
+            }
+            if (view?.name != a) return@launch
+            val tx = ConnTx(HashMap(loaded), loaded)
+            val sel = block(tx, a) ?: return@launch
+            commitConns(tx, sel)
+        }
+    }
+
+    private fun commitConns(tx: ConnTx, sel: Int) {
+        val v = view ?: return
+        val changed = tx.lists.filter { (n, l) -> l != tx.before[n] }
+        if (changed.isEmpty()) return
+        endStroke()
+        for ((n, _) in changed) savedConns.getOrPut(n) { tx.before[n]!! }
+        for ((n, l) in changed) connsByMap[n] = l
+        push(v.name, ConnEdit(changed.keys.associateWith { tx.before[it]!! }, changed))
+        conns = connsByMap[v.name] ?: conns
+        connSel = sel.coerceIn(-1, conns.size - 1)
+        connsDirty = true
+        refresh()
+    }
+
+    /** Acha, no mapa [b], a conexão espelho de [old] (que vive em [a]); troca por [f] (null remove). Devolve a espelho antiga. */
+    private fun mirrorEdit(tx: ConnTx, a: String, b: String, old: MapConnection, f: (MapConnection) -> MapConnection?): MapConnection? {
+        val ca = mapConsts[a] ?: return null
+        val lb = tx.lists[b] ?: return null
+        val k = lb.indexOfFirst { it.mapId == ca && it.direction == MapConn.opposite(old.direction) && it.offset == -old.offset }
+        if (k < 0) return null
+        val nl = lb.toMutableList()
+        val r = f(lb[k])
+        if (r == null) nl.removeAt(k) else nl[k] = r
+        tx.lists[b] = nl
+        return lb[k]
+    }
+
+    /** Altera a conexão [i] do mapa aberto; [change] recebe a lista editável e o nome do vizinho. */
+    private fun editConn(i: Int, extra: List<String?>, change: (ConnTx, String, MapConnection, MutableList<MapConnection>, String?) -> Unit) {
+        val c = conns.getOrNull(i) ?: return
+        val b = mapNameOf(c.mapId)
+        connOp(listOf(b) + extra) { tx, a ->
+            val la = tx.lists[a]!!.toMutableList()
+            if (la.getOrNull(i) != c) return@connOp null
+            change(tx, a, c, la, b)
+            tx.lists[a] = la
+            i
+        }
+    }
+
+    /** Offset. Espelho: o vizinho recebe −offset. */
+    fun moveConn(i: Int, offset: Int) {
+        val c = conns.getOrNull(i) ?: return
+        if (c.offset == offset) return
+        editConn(i, emptyList()) { tx, a, old, la, b ->
+            la[i] = old.copy(offset = offset)
+            if (mirrorConns && b != null) mirrorEdit(tx, a, b, old) { it.copy(offset = -offset) }
+            Unit
+        }
+    }
+
+    /** Direção: ao trocar entre horizontal e vertical o offset volta a 0 (como o Porymap). */
+    fun setConnDirection(i: Int, direction: String) {
+        val c = conns.getOrNull(i) ?: return
+        if (c.direction == direction || !MapConn.isCardinal(direction) || !MapConn.isCardinal(c.direction)) return
+        val off = if (MapConn.isHorizontal(c.direction) != MapConn.isHorizontal(direction)) 0 else c.offset
+        editConn(i, emptyList()) { tx, a, old, la, b ->
+            la[i] = old.copy(direction = direction, offset = off)
+            if (mirrorConns && b != null) mirrorEdit(tx, a, b, old) { it.copy(direction = MapConn.opposite(direction), offset = -off) }
+            Unit
+        }
+    }
+
+    /** Mapa de destino: o offset volta a 0 e o espelho vai para o novo vizinho. */
+    fun setConnMap(i: Int, mapName: String) {
+        val c = conns.getOrNull(i) ?: return
+        if (mapNameOf(c.mapId) == mapName) return
+        editConn(i, listOf(mapName)) { tx, a, old, la, b ->
+            val newConst = mapConsts[mapName] ?: return@editConn
+            val me = mapConsts[a] ?: return@editConn
+            la[i] = old.copy(mapId = newConst, offset = 0)
+            if (mirrorConns && b != null) {
+                val gone = mirrorEdit(tx, a, b, old) { null }
+                if (gone != null) {
+                    val ln = (tx.lists[mapName] ?: emptyList()).toMutableList()
+                    ln.add(MapConnection(MapConn.opposite(old.direction), me, 0, gone.extra))
+                    tx.lists[mapName] = ln
+                }
+            }
+        }
+    }
+
+    fun addConn(direction: String, mapName: String) {
+        connOp(listOf(mapName)) { tx, a ->
+            val newConst = mapConsts[mapName] ?: return@connOp null
+            val me = mapConsts[a] ?: return@connOp null
+            val la = tx.lists[a]!!.toMutableList()
+            la.add(MapConnection(direction, newConst, 0))
+            tx.lists[a] = la
+            if (mirrorConns) {
+                val lb = (tx.lists[mapName] ?: emptyList()).toMutableList()
+                lb.add(MapConnection(MapConn.opposite(direction), me, 0))
+                tx.lists[mapName] = lb
+            }
+            la.size - 1
+        }
+    }
+
+    fun removeConn(i: Int) {
+        editConn(i, emptyList()) { tx, a, old, la, b ->
+            la.removeAt(i)
+            if (mirrorConns && b != null) mirrorEdit(tx, a, b, old) { null }
+            Unit
+        }
     }
 
     // ───────────────────────── Eventos (object_events do map.json) ─────────────────────────
@@ -619,7 +778,8 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
             savedTilesets.any { (id, old) -> tilesets[id] != old } ||
             savedObjects.any { (map, old) -> objectsByMap[map] != old } ||
             savedEvents.any { (map, old) -> eventsByMap[map] != old } ||
-            savedHeaders.any { (map, old) -> headerByMap[map] != old }
+            savedHeaders.any { (map, old) -> headerByMap[map] != old } ||
+            savedConns.any { (map, old) -> connsByMap[map] != old }
     }
 
     private fun track(path: String, i: Int, before: Int) {
@@ -686,6 +846,12 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                 headerByMap[e.map] = h
                 header = h
             }
+            is ConnEdit -> {
+                for ((n, l) in (if (back) e.before else e.after)) connsByMap[n] = l
+                conns = connsByMap[v.name] ?: conns
+                connSel = connSel.coerceIn(-1, conns.size - 1)
+                connsDirty = true
+            }
             else -> {
                 applyData(e, back)
                 open(v.name)
@@ -718,6 +884,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         val evConsts = evs.associate { (m, _) -> m to mapConsts[m].orEmpty() }
         val heads = savedHeaders.keys.mapNotNull { m -> headerByMap[m]?.takeIf { it != savedHeaders[m] }?.let { m to it } }
         val headBefore = heads.associate { (m, _) -> m to savedHeaders[m]!! }
+        val cons = savedConns.keys.mapNotNull { m -> connsByMap[m]?.takeIf { it != savedConns[m] }?.let { m to it } }
         val healBase = healAll
         val healText0 = healText
         saving = true
@@ -744,6 +911,10 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                     for ((m, h) in heads) {
                         val p = "data/maps/$m/map.json"
                         f.writeBytes(p, MapHeaders.write(String(read(p)), headBefore[m]!!, h).toByteArray())
+                    }
+                    for ((m, list) in cons) {
+                        val p = "data/maps/$m/map.json"
+                        f.writeBytes(p, MapConns.write(String(read(p)), list).toByteArray())
                     }
                     val healEdits = LinkedHashMap<String, List<GEvent>>()
                     for ((m, list) in evs) {
@@ -775,6 +946,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                 savedObjects.putAll(objs)
                 savedEvents.putAll(evs)
                 savedHeaders.putAll(heads)
+                savedConns.putAll(cons)
                 newHeal?.let {
                     healAll = it
                     healText = newHealText
@@ -1085,6 +1257,11 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         savedEvents.clear()
         headerByMap.clear()
         savedHeaders.clear()
+        connsByMap.clear()
+        savedConns.clear()
+        conns = emptyList()
+        connSel = -1
+        connsDirty = false
         header = null
         headerLists = null
         mapConsts.clear()
@@ -1173,8 +1350,11 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val loaded = withContext(Dispatchers.IO) { Triple(build(name), objectsOf(name), eventsOf(name)) }
                 val hdr = withContext(Dispatchers.IO) { runCatching { headerOf(name) }.getOrNull() }
+                val cs = withContext(Dispatchers.IO) { runCatching { connsOf(name) }.getOrDefault(emptyList()) }
                 view = loaded.first
                 header = hdr
+                conns = cs
+                connSel = -1
                 objects = loaded.second
                 events = loaded.third
                 openConst = mapConsts[name].orEmpty()
@@ -1239,7 +1419,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         // MAP_PETALBURG_CITY -> PetalburgCity (compara só letras e números)
         fun key(s: String) = s.uppercase().filter { it.isLetterOrDigit() }
         val names = groups.flatMap { it.maps }.associateBy { key(it) }
-        val strips = MapParsers.connections(json).mapNotNull { c ->
+        val strips = (connsByMap[name] ?: MapParsers.connections(json)).mapNotNull { c ->
             try {
                 val other = names[key(c.mapId.removePrefix("MAP_"))] ?: return@mapNotNull null
                 val l = layoutOf(other, mapJson(other))

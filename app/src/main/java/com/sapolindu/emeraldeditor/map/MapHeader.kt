@@ -92,9 +92,9 @@ object MapHeaders {
     }
 
     /** Posição do valor de uma chave de nível raiz: (início, fim exclusivo) do valor, e o fim do último valor raiz. */
-    private class Top(val values: Map<String, IntRange>, val order: List<String>)
+    internal class Top(val values: Map<String, IntRange>, val order: List<String>)
 
-    private fun scanTop(text: String): Top {
+    internal fun scanTop(text: String): Top {
         val values = LinkedHashMap<String, IntRange>()
         var i = text.indexOf('{')
         if (i < 0) throw MapLoadException("map.json inválido.")

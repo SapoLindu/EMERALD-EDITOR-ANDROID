@@ -61,7 +61,8 @@ class LayoutInfo(
     val blockdata: String,
 )
 
-class MapConnection(val direction: String, val mapId: String, val offset: Int)
+/** Conexão do map.json. [extra]: campos desconhecidos, preservados ao gravar. */
+data class MapConnection(val direction: String, val mapId: String, val offset: Int, val extra: Map<String, Any?> = emptyMap())
 
 /** Faixa do vizinho, em blocos: posição (bx,by) no mapa atual, tamanho e origem no vizinho. */
 class StripSpec(val bx: Int, val by: Int, val w: Int, val h: Int, val cropX: Int, val cropY: Int)
@@ -109,7 +110,7 @@ object MapParsers {
             val o = e.asObj() ?: return@mapNotNull null
             val d = o["direction"] as? String ?: return@mapNotNull null
             val id = o["map"] as? String ?: return@mapNotNull null
-            MapConnection(d, id, (o["offset"] as? Double)?.toInt() ?: 0)
+            MapConnection(d, id, (o["offset"] as? Double)?.toInt() ?: 0, o.filterKeys { it != "map" && it != "offset" && it != "direction" })
         } ?: emptyList()
 
     fun strip(c: MapConnection, w: Int, h: Int, cw: Int, ch: Int, depth: Int = 2): StripSpec? {
