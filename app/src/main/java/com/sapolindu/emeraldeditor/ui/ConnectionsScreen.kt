@@ -31,9 +31,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.sapolindu.emeraldeditor.map.MapConn
 import com.sapolindu.emeraldeditor.map.MapsViewModel
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlin.math.max
+import kotlin.math.min
 
 private val CARDINAL = listOf("up", "down", "left", "right")
 private val ALL_DIRS = CARDINAL + listOf("dive", "emerge")
+private const val CHANDLE_DP = 18f // largura da barra (a mesma do PaneHandle)
+private const val CPANEL_MIN_DP = 90f
+private const val CCENTER_MIN_DP = 110f
 
 /**
  * Modo Connections: tela cheia com a lista de conexões do mapa (Direction, Map, Offset), como o painel
@@ -43,6 +53,8 @@ private val ALL_DIRS = CARDINAL + listOf("dive", "emerge")
 internal fun ConnectionsScreen(vm: MapsViewModel) {
     var picker by remember { mutableStateOf<String?>(null) } // "dir:i", "map:i", "newdir", "newmap"
     var newDir by remember { mutableStateOf("up") }
+    // -1 = ainda não mexeu: telas largas mostram o painel (300dp), celular em pé começa escondido, como no Events
+    var panelState by rememberSaveable { mutableFloatStateOf(-1f) }
 
     Surface(Modifier.fillMaxSize()) {
         if (vm.view == null) {
@@ -55,9 +67,18 @@ internal fun ConnectionsScreen(vm: MapsViewModel) {
             }
             return@Surface
         }
-        Column(Modifier.fillMaxSize()) {
-        ConnectionsCanvas(vm, Modifier.fillMaxWidth().weight(1f))
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+        val total = maxWidth.value
+        val maxPanel = max(0f, total - CHANDLE_DP - CCENTER_MIN_DP)
+        val pw = min(if (panelState < 0f) (if (total >= 600f) 300f else 0f) else panelState, maxPanel)
+        Row(Modifier.fillMaxSize()) {
+        ConnectionsCanvas(vm, Modifier.weight(1f).fillMaxHeight())
+        PaneHandle(
+            onDelta = { d -> panelState = (pw - d).coerceIn(0f, maxPanel) },
+            onEnd = { if (pw < CPANEL_MIN_DP) panelState = 0f },
+        ) { if (pw <= 0f) panelState = min(260f, maxPanel) }
+        if (pw > 0f) Box(Modifier.width(pw.dp).fillMaxHeight()) {
+        if (pw >= CPANEL_MIN_DP) Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(vm.selected, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Row(
                 Modifier.fillMaxWidth().clickable { vm.mirrorConns = !vm.mirrorConns },
@@ -100,6 +121,8 @@ internal fun ConnectionsScreen(vm: MapsViewModel) {
                 }
             }
             OutlinedButton(onClick = { picker = "newdir" }) { Text("+ Adicionar conexão") }
+        }
+        }
         }
         }
 

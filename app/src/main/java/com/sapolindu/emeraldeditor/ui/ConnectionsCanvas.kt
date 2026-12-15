@@ -41,6 +41,18 @@ import com.sapolindu.emeraldeditor.map.ConnPreview
 import com.sapolindu.emeraldeditor.map.MapConn
 import com.sapolindu.emeraldeditor.map.MapsViewModel
 import kotlinx.coroutines.delay
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.sp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -113,11 +125,18 @@ internal fun ConnectionsCanvas(vm: MapsViewModel, modifier: Modifier = Modifier)
     }
 
     val outline = MaterialTheme.colorScheme.outline
+    val tm = rememberTextMeasurer(cacheSize = 24)
     Box(modifier.clipToBounds().background(MaterialTheme.colorScheme.surfaceVariant)) {
         Canvas(
             Modifier
                 .fillMaxSize()
                 .onSizeChanged { size = it }
+                .pointerInput(v) {
+                    // toque duplo numa faixa abre o mapa vizinho (igual à ferramenta 1 e ao Events)
+                    detectTapGestures(onDoubleTap = { p ->
+                        previewOf(hit(p))?.let { vm.open(it.mapName) }
+                    })
+                }
                 .pointerInput(v) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -190,14 +209,40 @@ internal fun ConnectionsCanvas(vm: MapsViewModel, modifier: Modifier = Modifier)
             drawRect(outline, offset, Size(v.wPx * s, v.hPx * s), style = Stroke(width = 2f))
             for (i in vm.conns.indices) {
                 if (i == vm.connSel) continue
-                drawStrip(i, previewOf(i), s, false, { k -> offOf(k) }, vm, v.layout.width, v.layout.height, offset)
+                drawStrip(i, previewOf(i), s, false, { k -> offOf(k) }, vm, v.layout.width, v.layout.height, offset, tm)
             }
             if (vm.connSel in vm.conns.indices) {
-                drawStrip(vm.connSel, previewOf(vm.connSel), s, true, { k -> offOf(k) }, vm, v.layout.width, v.layout.height, offset)
+                drawStrip(vm.connSel, previewOf(vm.connSel), s, true, { k -> offOf(k) }, vm, v.layout.width, v.layout.height, offset, tm)
+            }
+        }
+        val fixed = vm.conns.withIndex().filter { !MapConn.isCardinal(it.value.direction) }
+        if (fixed.isNotEmpty()) {
+            Column(
+                Modifier.align(Alignment.BottomStart).padding(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                for ((i, c) in fixed) {
+                    val shape = RoundedCornerShape(6.dp)
+                    val sel = i == vm.connSel
+                    Text(
+                        c.direction.replaceFirstChar { it.uppercase() } + ": " + (vm.mapNameOf(c.mapId) ?: c.mapId),
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), shape)
+                            .border(if (sel) 2.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else outline, shape)
+                            .pointerInput(i, c) {
+                                detectTapGestures(
+                                    onTap = { vm.connSel = i },
+                                    onDoubleTap = { vm.mapNameOf(c.mapId)?.let { n -> vm.open(n) } },
+                                )
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
             }
         }
         Text(
-            "Arraste uma faixa para mudar o Offset",
+            "Arraste a faixa: Offset · 2 toques: abre o mapa",
             style = MaterialTheme.typography.labelSmall,
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -210,7 +255,7 @@ internal fun ConnectionsCanvas(vm: MapsViewModel, modifier: Modifier = Modifier)
 
 private fun DrawScope.drawStrip(
     i: Int, pv: ConnPreview?, s: Float, selected: Boolean, offOf: (Int) -> Int,
-    vm: MapsViewModel, mw: Int, mh: Int, origin: Offset,
+    vm: MapsViewModel, mw: Int, mh: Int, origin: Offset, tm: TextMeasurer,
 ) {
     pv ?: return
     val c = vm.conns.getOrNull(i) ?: return
@@ -224,4 +269,18 @@ private fun DrawScope.drawStrip(
     val area = Size(w.toFloat(), h.toFloat())
     if (!selected) drawRect(Color(0x33000000), tl, area)
     drawRect(Color(0xFFFFC107), tl, area, style = Stroke(width = if (selected) 5f else 2f))
+    if (w >= 40 && h >= 14) {
+        val lay = tm.measure(
+            pv.mapName,
+            style = TextStyle(fontSize = 11.sp, color = Color.White),
+            overflow = TextOverflow.Ellipsis,
+            softWrap = false,
+            maxLines = 1,
+            constraints = Constraints(maxWidth = max(1, w - 12)),
+        )
+        clipRect(tl.x, tl.y, tl.x + w, tl.y + h) {
+            drawRect(Color(0xB3000000), Offset(tl.x + 3f, tl.y + 3f), Size(lay.size.width + 8f, lay.size.height + 4f))
+            drawText(lay, topLeft = Offset(tl.x + 7f, tl.y + 5f))
+        }
+    }
 }

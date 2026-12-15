@@ -132,7 +132,7 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
             ActionButton(R.drawable.ic_undo, "Desfazer", vm.canUndo) { vm.undo() }
             ActionButton(R.drawable.ic_redo, "Refazer", vm.canRedo) { vm.redo() }
             ActionButton(R.drawable.ic_save, "Salvar", vm.unsaved) { vm.save() }
-            if (vm.tool != MapTool.HEADER && vm.tool != MapTool.CONNECTIONS) {
+            if (vm.tool != MapTool.HEADER && vm.tool != MapTool.CONNECTIONS && vm.tool != MapTool.WILDS) {
                 BarButton("Mapas") { leftState = if (curLeft() > 0f) 0f else 190f }
                 BarButton(if (vm.tool == MapTool.EVENTS) "Painel" else "Tiles") { rightState = if (curRight() > 0f) 0f else 230f }
             }
@@ -163,7 +163,8 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
                 val inEvents = vm.tool == MapTool.EVENTS
                 val inHeader = vm.tool == MapTool.HEADER
                 val inConn = vm.tool == MapTool.CONNECTIONS
-                val inMap = !inEvents && !inHeader && !inConn
+                val inWilds = vm.tool == MapTool.WILDS
+                val inMap = !inEvents && !inHeader && !inConn && !inWilds
                 // Botões de janela (Map / Eventos / Header): sempre no mesmo lugar, não mudam de posição entre os modos.
                 // Modo atual: botão claro e com borda grossa; os outros ficam escurecidos.
                 Row(Modifier.padding(start = 2.dp), horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
@@ -178,6 +179,7 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
                     ) { vm.showEvents() }
                     ToolButton(R.drawable.tool_header, "Header", btn, inHeader, dim = !inHeader) { vm.showHeader() }
                     ToolButton(R.drawable.tool_connections, "Connections", btn, inConn, dim = !inConn) { vm.showConnections() }
+                    ToolButton(R.drawable.tool_wilds, "Wilds", btn, inWilds, dim = !inWilds) { vm.showWilds() }
                 }
                 // Separador: o que vem depois são as ferramentas de edição da janela atual
                 Box(
@@ -194,7 +196,7 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     when {
-                        inHeader || inConn -> {} // o Header não tem ferramentas na barra: os campos ficam na tela cheia
+                        inHeader || inConn || inWilds -> {} // o Header não tem ferramentas na barra: os campos ficam na tela cheia
                         inEvents -> {
                             // O modo Eventos só tem Mover (já ativo) e Novo evento
                             ToolButton(R.drawable.tool_move, "Mover", btn, true) { }
@@ -255,6 +257,7 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
             }
             if (vm.tool == MapTool.HEADER) HeaderScreen(vm)
             if (vm.tool == MapTool.CONNECTIONS) ConnectionsScreen(vm)
+            if (vm.tool == MapTool.WILDS) WildsScreen(vm)
             }
         }
         PrefabDialogs(vm) { if (!wide) rightState = 0f }
@@ -309,7 +312,7 @@ private fun BarButton(text: String, onClick: () -> Unit) {
 
 /** Barra fina entre os painéis: arrastar muda a largura, tocar reabre um painel escondido. */
 @Composable
-private fun PaneHandle(onDelta: (Float) -> Unit, onEnd: () -> Unit, onTap: () -> Unit) {
+internal fun PaneHandle(onDelta: (Float) -> Unit, onEnd: () -> Unit, onTap: () -> Unit) {
     val density = LocalDensity.current.density
     val drag = rememberDraggableState { px -> onDelta(px / density) }
     Box(
@@ -646,7 +649,7 @@ private fun MapCenter(vm: MapsViewModel) {
                                 MapTool.PENCIL -> vm.paint(last.x, last.y, last.x, last.y)
                                 MapTool.FILL -> vm.fill(last.x, last.y)
                                 MapTool.PICKER -> vm.pick(last.x, last.y)
-                                MapTool.MOVE, MapTool.SELECT, MapTool.EVENTS, MapTool.HEADER, MapTool.CONNECTIONS -> {}
+                                MapTool.MOVE, MapTool.SELECT, MapTool.EVENTS, MapTool.HEADER, MapTool.CONNECTIONS, MapTool.WILDS -> {}
                             }
                             vm.endStroke()
                         }

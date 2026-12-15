@@ -31,7 +31,7 @@ class MapChunk(val bx: Int, val by: Int, val wPx: Int, val hPx: Int, val bitmap:
 enum class PanelTab(val title: String) { TILES("Tiles"), COLLISION("Colisão"), PREFABS("Prefabs"), DATA("Dados") }
 
 /** EVENTS: modo Eventos. HEADER: modo Header (tela cheia, sem mapa). Nenhum dos dois desenha. */
-enum class MapTool { MOVE, PENCIL, FILL, PICKER, SELECT, EVENTS, HEADER, CONNECTIONS }
+enum class MapTool { MOVE, PENCIL, FILL, PICKER, SELECT, EVENTS, HEADER, CONNECTIONS, WILDS }
 
 /**
  * Área de transferência. values: -1 = vazio. Copiada do mapa leva colisão/elevação (fromMap);
@@ -86,7 +86,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Botão Map: volta ao modo Mapa (ferramenta Mover). */
     fun showMap() {
-        if (tool != MapTool.EVENTS && tool != MapTool.HEADER && tool != MapTool.CONNECTIONS) return
+        if (tool != MapTool.EVENTS && tool != MapTool.HEADER && tool != MapTool.CONNECTIONS && tool != MapTool.WILDS) return
         endObjStroke()
         val fromConn = tool == MapTool.CONNECTIONS
         tool = MapTool.MOVE
@@ -115,6 +115,16 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         awaitingArea = null
         stamp = null
         tool = MapTool.HEADER
+    }
+
+    /** Botão Wilds: abre a tela de Wild Pokémon do mapa (por enquanto em branco). */
+    fun showWilds() {
+        if (tool == MapTool.WILDS) return
+        endStroke()
+        endObjStroke()
+        awaitingArea = null
+        stamp = null
+        tool = MapTool.WILDS
     }
     /** Muda a cada edição para a tela redesenhar. */
     var revision by mutableIntStateOf(0); private set
