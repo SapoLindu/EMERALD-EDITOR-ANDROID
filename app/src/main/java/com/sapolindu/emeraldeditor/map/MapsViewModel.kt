@@ -167,6 +167,8 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
     private val savedTilesets = HashMap<String, Pair<String, String>>()
     private val savedBorders = HashMap<String, IntArray>()
     var showBorder by mutableStateOf(false)
+    /** Grade de blocos (16x16) por cima do mapa; só aparece nas telas Map e Eventos. */
+    var showGrid by mutableStateOf(false)
     var layoutIds by mutableStateOf<List<String>>(emptyList()); private set
     var tilesetNames by mutableStateOf(emptyList<String>() to emptyList<String>()); private set
 

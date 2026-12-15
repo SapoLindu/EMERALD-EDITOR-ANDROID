@@ -213,6 +213,10 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
                             }
                         }
                     }
+                    // Grade: liga/desliga (botão aceso = grade visível). Só existe nas telas Map e Eventos.
+                    if (inMap || inEvents) {
+                        ToolButton(R.drawable.tool_grid, if (vm.showGrid) "Grade (ligada)" else "Grade (desligada)", btn, vm.showGrid) { vm.showGrid = !vm.showGrid }
+                    }
                 }
                 if (wide) actions()
             }
@@ -717,6 +721,35 @@ private fun MapCenter(vm: MapsViewModel) {
                                 alpha = alpha,
                                 filterQuality = FilterQuality.None,
                             )
+                        }
+                    }
+                    if (vm.showGrid && (vm.tool == MapTool.EVENTS || vm.tool == MapTool.MOVE || vm.tool == MapTool.PENCIL ||
+                            vm.tool == MapTool.FILL || vm.tool == MapTool.PICKER || vm.tool == MapTool.SELECT)) {
+                        // Grade de blocos: só as linhas visíveis; com zoom muito baixo some, senão vira uma mancha
+                        val gs = 16 * s
+                        if (gs >= 6f) {
+                            val gx0 = max(0, floor(-offset.x / gs).toInt())
+                            val gy0 = max(0, floor(-offset.y / gs).toInt())
+                            val gx1 = min(v.layout.width, ceil((this.size.width - offset.x) / gs).toInt())
+                            val gy1 = min(v.layout.height, ceil((this.size.height - offset.y) / gs).toInt())
+                            val top = max(0f, offset.y)
+                            val bottom = min(this.size.height.toFloat(), offset.y + v.hPx * s)
+                            val left = max(0f, offset.x)
+                            val right = min(this.size.width.toFloat(), offset.x + v.wPx * s)
+                            val dark = Color(0x66000000)
+                            val light = Color(0x88FFFFFF)
+                            for (gx in gx0..gx1) {
+                                val x = (offset.x + gx * gs).roundToInt().toFloat()
+                                if (x < 0f || x > this.size.width) continue
+                                drawLine(dark, Offset(x + 1f, top), Offset(x + 1f, bottom), strokeWidth = 1f)
+                                drawLine(light, Offset(x, top), Offset(x, bottom), strokeWidth = 1f)
+                            }
+                            for (gy in gy0..gy1) {
+                                val y = (offset.y + gy * gs).roundToInt().toFloat()
+                                if (y < 0f || y > this.size.height) continue
+                                drawLine(dark, Offset(left, y + 1f), Offset(right, y + 1f), strokeWidth = 1f)
+                                drawLine(light, Offset(left, y), Offset(right, y), strokeWidth = 1f)
+                            }
                         }
                     }
                     for (st in v.strips) {
