@@ -1,5 +1,7 @@
 package com.sapolindu.emeraldeditor.map
 
+import com.sapolindu.emeraldeditor.species.parseEnum
+
 /** Um slot da tabela: min_level, max_level e species (campos extras do JSON ficam em [extra] e voltam ao salvar). */
 data class WildMon(val min: Int, val max: Int, val species: String, val extra: Map<String, Any?> = emptyMap())
 
@@ -81,13 +83,21 @@ object WildData {
         return parse(text, minOf(lo, hi), maxOf(lo, hi), rate, speciesOf(f.readText("include/constants/species.h")))
     }
 
-    /** Todos os #define SPECIES_* de species.h (formas incluídas), menos NONE/EGG e marcadores como FORMS_START. */
+    /**
+     * Todas as espécies de species.h (formas incluídas), menos NONE/EGG e marcadores (START/END/COUNT/TAG).
+     * O expansion novo declara tudo num "enum Species { SPECIES_NONE = 0, SPECIES_BULBASAUR, ... }"; o antigo usa
+     * "#define SPECIES_X n". Lê o enum primeiro e, se ele não existir ou vier vazio, cai para os #define.
+     */
     fun speciesOf(text: String?): List<String> {
         if (text == null) return emptyList()
         val skip = Regex("""SPECIES_(\w+_)?(START|END|COUNT)""")
+        fun ok(n: String) = n != EMPTY_SPECIES && n != "SPECIES_EGG" && !skip.matches(n) &&
+            !n.endsWith("_TAG") && n != "SPECIES_WILD_NONE"
+        val fromEnum = parseEnum(text, Regex("""^\s*enum\b.*\bSpecies\b"""), "SPECIES_").keys.filter { ok(it) }
+        if (fromEnum.isNotEmpty()) return fromEnum.distinct()
         return Regex("""(?m)^[ \t]*#[ \t]*define[ \t]+(SPECIES_\w+)[ \t]+\S""").findAll(text)
             .map { it.groupValues[1] }
-            .filter { it != EMPTY_SPECIES && it != "SPECIES_EGG" && !skip.matches(it) }
+            .filter { ok(it) }
             .distinct().toList()
     }
 

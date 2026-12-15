@@ -354,9 +354,9 @@ class EventCatalog private constructor(
                 for (m in Regex("""\[(\w+)\]\s*=\s*(DIR_\w+)""").findAll(moveSrc.substring(at, end))) facing[m.groupValues[1]] = m.groupValues[2]
             }
 
-            val species = defines(f.readText("include/constants/species.h"), "SPECIES_")
+            val species = WildData.speciesOf(f.readText("include/constants/species.h"))
                 .map { it.removePrefix("SPECIES_") }
-                .filter { n -> n != "NONE" && n != "EGG" && listOf("START", "END", "COUNT", "TAG", "NUM").none { n.contains(it) } }
+                .filter { n -> !n.contains("NUM") }
             val maxObj = f.readText("include/constants/global.h")?.let {
                 Regex("""#define\s+OBJECT_EVENT_TEMPLATES_COUNT\s+(\d+)""").find(it)?.groupValues?.get(1)?.toIntOrNull()
             } ?: 64
