@@ -97,10 +97,16 @@ internal fun EventsPanel(vm: MapsViewModel) {
         if (cat == null) {
             Hint("Carregando os dados do projeto (sprites, movimentos, flags)…")
         } else if (e == null) {
-            Hint(
-                if (objs.isEmpty()) "Este mapa não tem objetos. Use o botão + da barra de cima para criar."
-                else "Toque num objeto no mapa, ou use ◀ ▶, para editar. Para mover: selecione e arraste o objeto.",
-            )
+            if (vm.events.getOrNull(vm.selectedEv) != null) {
+                EventEditor(vm)
+            } else {
+                Hint(
+                    if (objs.isEmpty() && vm.events.isEmpty()) "Este mapa não tem eventos. Use o botão + da barra de cima para criar."
+                    else "Toque num evento no mapa (ou na lista abaixo) para editar. Para mover: selecione e arraste. Toque duplo num Warp abre o mapa de destino.",
+                )
+            }
+        } else if (e.isClone) {
+            CloneEditor(vm, sel, e)
         } else if (!e.editable) {
             Hint("Este item (ex.: Clone Object) ainda não é editável aqui. Ele é preservado ao salvar. Posição: x ${e.x}, y ${e.y}.")
             OutlinedButton(onClick = { vm.deleteObject(sel) }, modifier = Modifier.fillMaxWidth()) { Text("Remover") }
@@ -137,6 +143,7 @@ internal fun EventsPanel(vm: MapsViewModel) {
             TextBox("Sight Radius / Berry Tree ID", e.sight, "0") { t -> vm.updateObject(sel, "sight") { it.copy(sight = t) } }
             OutlinedButton(onClick = { vm.deleteObject(sel) }, modifier = Modifier.fillMaxWidth()) { Text("Remover objeto") }
         }
+        EventTable(vm)
     }
 
     if (cat != null && e != null && e.editable) {
@@ -152,12 +159,12 @@ internal fun EventsPanel(vm: MapsViewModel) {
 }
 
 @Composable
-private fun Hint(text: String) {
+internal fun Hint(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
-private fun StepBtn(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun StepBtn(text: String, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
         Modifier.size(34.dp).clip(RoundedCornerShape(6.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
@@ -169,7 +176,7 @@ private fun StepBtn(text: String, enabled: Boolean = true, onClick: () -> Unit) 
 }
 
 @Composable
-private fun Stepper(label: String, value: Int, min: Int, max: Int, onChange: (Int) -> Unit) {
+internal fun Stepper(label: String, value: Int, min: Int, max: Int, onChange: (Int) -> Unit) {
     var typing by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -203,7 +210,7 @@ private fun Stepper(label: String, value: Int, min: Int, max: Int, onChange: (In
 }
 
 @Composable
-private fun TextBox(label: String, value: String, placeholder: String, onChange: (String) -> Unit) {
+internal fun TextBox(label: String, value: String, placeholder: String, onChange: (String) -> Unit) {
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
@@ -215,7 +222,7 @@ private fun TextBox(label: String, value: String, placeholder: String, onChange:
 }
 
 @Composable
-private fun PickerField(label: String, value: String, onClick: () -> Unit) {
+internal fun PickerField(label: String, value: String, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(
@@ -234,7 +241,7 @@ private fun PickerField(label: String, value: String, onClick: () -> Unit) {
 
 /** Lista com busca. [allowCustom]: aceita também o texto digitado (ex.: flag "0" ou FLAG_ ainda não listada). */
 @Composable
-private fun ListPickerDialog(
+internal fun ListPickerDialog(
     title: String,
     options: List<String>,
     current: String,
@@ -275,7 +282,7 @@ private fun ListPickerDialog(
 
 /** Escolha de sprite com miniaturas: aba Objetos (OBJ_EVENT_GFX_*) e aba Pokémon (seguidores). */
 @Composable
-private fun SpritePickerDialog(vm: MapsViewModel, start: Int, current: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+internal fun SpritePickerDialog(vm: MapsViewModel, start: Int, current: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
     val cat = vm.catalog ?: return
     var tab by remember { mutableStateOf(start) }
     var q by remember { mutableStateOf("") }
@@ -349,10 +356,10 @@ internal fun NewEventDialog(vm: MapsViewModel, onDismiss: () -> Unit, onAdded: (
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 vm.enabledEventTypes.forEach { type ->
-                    val ready = type == "Object"
+                    val ready = true
                     Row(
                         Modifier.fillMaxWidth()
-                            .clickable(enabled = ready) { vm.addRequest = true; onAdded(); onDismiss() }
+                            .clickable(enabled = ready) { vm.addType = type; vm.addRequest = true; onAdded(); onDismiss() }
                             .padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

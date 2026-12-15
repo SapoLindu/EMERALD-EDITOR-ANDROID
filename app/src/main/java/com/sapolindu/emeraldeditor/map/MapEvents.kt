@@ -34,6 +34,12 @@ data class ObjEvent(
     val raw: Map<String, Any?>? = null,
 ) {
     val editable: Boolean get() = raw == null
+
+    /** Clone Object (type "clone"): guardado em [raw], mas editável pelos campos do Porymap. */
+    val isClone: Boolean get() = raw?.get("type") == "clone"
+
+    /** Pode ser movido no mapa. */
+    val movable: Boolean get() = editable || isClone
 }
 
 /** Sprite já recortado: [argb] com w*h pixels (0 = transparente). */
@@ -54,6 +60,7 @@ object MapEvents {
 
     private fun int(v: Any?): Int = when (v) {
         is Double -> v.toInt()
+        is Int -> v
         is String -> v.trim().toIntOrNull() ?: 0
         else -> 0
     }
@@ -63,7 +70,13 @@ object MapEvents {
         json["object_events"].asList()?.mapNotNull { e ->
             val o = e.asObj() ?: return@mapNotNull null
             val type = o["type"] as? String
-            if (type != null && type != "object") return@mapNotNull ObjEvent(x = int(o["x"]), y = int(o["y"]), raw = o)
+            if (type != null && type != "object") {
+                return@mapNotNull if (type == "clone") {
+                    ObjEvent(localId = str(o["local_id"]), gfx = str(o["graphics_id"]), x = int(o["x"]), y = int(o["y"]), raw = o)
+                } else {
+                    ObjEvent(x = int(o["x"]), y = int(o["y"]), raw = o)
+                }
+            }
             ObjEvent(
                 localId = str(o["local_id"]), gfx = str(o["graphics_id"]),
                 x = int(o["x"]), y = int(o["y"]), elevation = int(o["elevation"]),
@@ -74,9 +87,42 @@ object MapEvents {
             )
         } ?: emptyList()
 
+    // ------------------------------------------------------------------ Clone Object
+
+    private val CLONE_KNOWN = setOf("local_id", "type", "graphics_id", "x", "y", "target_local_id", "target_map")
+
+    /** Monta um Clone Object na ordem de campos do Porymap (CloneObjectEvent::buildEventJson). */
+    fun cloneOf(r: Map<String, Any?>): ObjEvent {
+        val m = LinkedHashMap<String, Any?>()
+        val lid = str(r["local_id"])
+        if (lid.isNotEmpty()) m["local_id"] = lid
+        m["type"] = "clone"
+        m["graphics_id"] = str(r["graphics_id"])
+        m["x"] = int(r["x"])
+        m["y"] = int(r["y"])
+        m["target_local_id"] = r["target_local_id"] ?: "1"
+        m["target_map"] = str(r["target_map"])
+        for ((k, v) in r) if (k !in CLONE_KNOWN) m[k] = v
+        return ObjEvent(localId = lid, gfx = str(m["graphics_id"]), x = int(m["x"]), y = int(m["y"]), raw = m)
+    }
+
+    /** Clone novo (padrões do Porymap: alvo = objeto 1 do próprio mapa). */
+    fun newClone(gfx: String, x: Int, y: Int, targetMap: String): ObjEvent =
+        cloneOf(linkedMapOf("type" to "clone", "graphics_id" to gfx, "x" to x, "y" to y, "target_local_id" to "1", "target_map" to targetMap))
+
+    /** Troca um campo do clone (value já no tipo certo). */
+    fun cloneSet(e: ObjEvent, key: String, value: Any?): ObjEvent = cloneOf((e.raw ?: emptyMap()) + (key to value))
+
+    /** Troca um campo a partir de texto; target_local_id continua número se já era número no arquivo. */
+    fun cloneText(e: ObjEvent, key: String, text: String): ObjEvent {
+        val old = e.raw?.get(key)
+        val v: Any = if (key == "target_local_id" && (old is Double || old is Int) && text.trim().toIntOrNull() != null) text.trim().toInt() else text
+        return cloneSet(e, key, v)
+    }
+
     // ------------------------------------------------------------------ gravação
 
-    private fun quote(s: String): String {
+    internal fun quote(s: String): String {
         val sb = StringBuilder("\"")
         for (c in s) when {
             c == '"' -> sb.append("\\\"")
@@ -90,7 +136,7 @@ object MapEvents {
         return sb.append('"').toString()
     }
 
-    private fun write(v: Any?, ind: String, nl: String, sb: StringBuilder) {
+    internal fun write(v: Any?, ind: String, nl: String, sb: StringBuilder) {
         when (v) {
             null -> sb.append("null")
             is String -> sb.append(quote(v))

@@ -110,6 +110,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
     private class MapLayout(val map: String, val before: String, val after: String) : Edit()
     private class Tilesets(val id: String, val before: Pair<String, String>, val after: Pair<String, String>) : Edit()
     private class Objects(val map: String, val before: List<ObjEvent>, val after: List<ObjEvent>, val selBefore: Int, val selAfter: Int) : Edit()
+    private class Evs(val map: String, val before: List<GEvent>, val after: List<GEvent>, val selBefore: Int, val selAfter: Int) : Edit()
     private class History { val undo = ArrayList<Edit>(); val redo = ArrayList<Edit>() }
 
     // Sem limite de tamanho; um histórico por mapa, mantido ao trocar de mapa e depois de salvar.
@@ -131,6 +132,28 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
     var objects by mutableStateOf<List<ObjEvent>>(emptyList()); private set
     var selectedObj by mutableIntStateOf(-1); private set
     var enabledEventTypes by mutableStateOf(listOf("Object")); private set
+
+    // Outros eventos do mapa aberto: warp, trigger, weather, sign, hidden item, secret base, heal location.
+    // Ficam sempre na ordem warp_events, coord_events, bg_events, heal (o índice do warp = dest_warp_id).
+    var events by mutableStateOf<List<GEvent>>(emptyList()); private set
+    var selectedEv by mutableIntStateOf(-1); private set
+    var eventLists by mutableStateOf<EventLists?>(null); private set
+
+    /** Tipo pedido no botão + ("Object", "Warp", "Sign"...). */
+    var addType by mutableStateOf("Object")
+
+    private val eventsByMap = HashMap<String, List<GEvent>>()
+    private val savedEvents = HashMap<String, List<GEvent>>()
+    private val mapConsts = HashMap<String, String>()
+    private var evCfg = EvCfg()
+    private var openConst = ""
+    private var healAll: List<GEvent> = emptyList()
+    private var healText: String? = null
+    private var healBroken = false
+    private val healPath = "src/data/heal_locations.json"
+
+    /** Opções do projeto que mudam os campos (quantidade/itemfinder do Hidden Item, respawn do Heal Location). */
+    val evOptions: EvCfg get() = evCfg
 
     /** O botão + pede um objeto novo; o mapa responde com o bloco do centro da tela (como o Porymap). */
     var addRequest by mutableStateOf(false)
@@ -154,6 +177,11 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         val fr = cfg.firered
         defaultElevation = Regex("(?m)^default_elevation\\s*=\\s*(\\d+)").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 3
         typedObjects = flag("enable_event_clone_object", fr)
+        evCfg = EvCfg(
+            hiddenQty = flag("enable_hidden_item_quantity", fr),
+            hiddenUnderfoot = flag("enable_hidden_item_requires_itemfinder", fr),
+            healRespawn = flag("enable_heal_location_respawn_data", fr),
+        )
         enabledEventTypes = buildList {
             add("Object")
             if (typedObjects) add("Clone Object")
@@ -207,18 +235,28 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         objectsByMap[v.name] = after
         objects = after
         selectedObj = sel
+        if (sel >= 0) selectedEv = -1
         revision++
         refresh()
     }
 
     fun objectAt(x: Int, y: Int): Int = objects.indexOfLast { it.x == x && it.y == y }
 
+    /** Toque no mapa (modo Eventos): objeto primeiro, depois os outros eventos; vazio desmarca. */
     fun tapObject(x: Int, y: Int) {
-        selectedObj = objectAt(x, y)
+        val o = objectAt(x, y)
+        if (o >= 0) {
+            selectedObj = o
+            selectedEv = -1
+            return
+        }
+        selectedObj = -1
+        selectedEv = eventAt(x, y)
     }
 
     fun selectObject(i: Int) {
         selectedObj = i.coerceIn(-1, objects.size - 1)
+        if (selectedObj >= 0) selectedEv = -1
     }
 
     fun addObject(x: Int, y: Int) {
@@ -243,11 +281,12 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun moveObject(i: Int, x: Int, y: Int) {
         val v = view ?: return
-        val o = objects.getOrNull(i)?.takeIf { it.editable } ?: return
+        val o = objects.getOrNull(i)?.takeIf { it.movable } ?: return
         val nx = x.coerceIn(0, v.layout.width - 1)
         val ny = y.coerceIn(0, v.layout.height - 1)
         if (o.x == nx && o.y == ny) return
-        commitObjects(objects.toMutableList().also { it[i] = o.copy(x = nx, y = ny) }, i, "drag:$i")
+        val moved = if (o.isClone) MapEvents.cloneSet(MapEvents.cloneSet(o, "x", nx), "y", ny) else o.copy(x = nx, y = ny)
+        commitObjects(objects.toMutableList().also { it[i] = moved }, i, "drag:$i")
     }
 
     fun updateObject(i: Int, key: String, change: (ObjEvent) -> ObjEvent) {
@@ -259,6 +298,196 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         if (i !in objects.indices) return
         val after = objects.toMutableList().also { it.removeAt(i) }
         commitObjects(after, minOf(i, after.size - 1), "")
+    }
+
+    // ───────────────────────── Outros eventos (warp, trigger, sign, ...) ─────────────────────────
+
+    /** Nomes de todos os mapas do projeto, para os seletores de mapa. */
+    val mapNames: List<String> get() = groups.flatMap { it.maps }
+
+    private fun mapKey(s: String) = s.uppercase().filter { it.isLetterOrDigit() }
+    private var nameIndex: Map<String, String> = emptyMap()
+    private var nameIndexOf: List<MapGroup>? = null
+
+    /** MAP_PETALBURG_CITY -> PetalburgCity (a mesma comparação que desenha as conexões). Null se não achar. */
+    fun mapNameOf(constant: String): String? {
+        if (constant.isEmpty()) return null
+        if (nameIndexOf !== groups) {
+            nameIndex = groups.flatMap { it.maps }.associateBy { mapKey(it) }
+            nameIndexOf = groups
+        }
+        return nameIndex[mapKey(constant.removePrefix("MAP_"))]
+    }
+
+    private fun constOf(name: String): String {
+        mapConsts[name]?.let { return it }
+        val c = mapJson(name)["id"] as? String ?: ""
+        mapConsts[name] = c
+        return c
+    }
+
+    /** Lê a constante (MAP_...) do mapa [name] fora da thread da tela e entrega em [then]. */
+    fun withMapConst(name: String, then: (String) -> Unit) {
+        viewModelScope.launch {
+            val c = try {
+                withContext(Dispatchers.IO) { constOf(name) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Não consegui ler o mapa $name: ${e.message}")
+                return@launch
+            }
+            if (c.isEmpty()) toast("O map.json de $name não tem \"id\".") else then(c)
+        }
+    }
+
+    private fun eventsOf(name: String): List<GEvent> {
+        eventsByMap[name]?.let { return it }
+        val json = mapJson(name)
+        val c = json["id"] as? String ?: ""
+        mapConsts[name] = c
+        return (MapEventsMore.parse(json, evCfg) + MapEventsMore.healOf(healAll, c)).sortedBy { MapEventsMore.rank(it) }
+    }
+
+    fun eventAt(x: Int, y: Int): Int = events.indexOfLast { it.x == x && it.y == y }
+
+    fun selectEvent(i: Int) {
+        selectedEv = i.coerceIn(-1, events.size - 1)
+        if (selectedEv >= 0) selectedObj = -1
+    }
+
+    /** O item selecionado (objeto ou outro evento) está no bloco (x, y)? Só ele pode ser arrastado. */
+    fun selectionAt(x: Int, y: Int): Boolean {
+        val o = objects.getOrNull(selectedObj)
+        if (o != null) return o.x == x && o.y == y
+        val e = events.getOrNull(selectedEv) ?: return false
+        return e.x == x && e.y == y
+    }
+
+    fun moveSelected(x: Int, y: Int) {
+        if (selectedObj >= 0) moveObject(selectedObj, x, y) else if (selectedEv >= 0) moveEvent(selectedEv, x, y)
+    }
+
+    /** Número do evento na tabela do tipo dele: Warp começa em 0 (é o dest_warp_id); os outros em 1. */
+    fun eventNumber(i: Int): Int {
+        val e = events.getOrNull(i) ?: return 0
+        val n = events.take(i).count { it.type == e.type }
+        return if (e.type == EvType.WARP) n else n + 1
+    }
+
+    private fun commitEvents(after: List<GEvent>, sel: Int, key: String) {
+        val v = view ?: return
+        val before = events
+        if (before == after && sel == selectedEv) return
+        endStroke()
+        savedEvents.getOrPut(v.name) { before }
+        val h = histories.getOrPut(v.name) { History() }
+        val last = h.undo.lastOrNull()
+        if (key.isNotEmpty() && key == objKey && last is Evs && last.map == v.name) {
+            h.undo[h.undo.size - 1] = Evs(v.name, last.before, after, last.selBefore, sel)
+            h.redo.clear()
+        } else {
+            push(v.name, Evs(v.name, before, after, selectedEv, sel))
+        }
+        objKey = key
+        eventsByMap[v.name] = after
+        events = after
+        selectedEv = sel
+        if (sel >= 0) selectedObj = -1
+        revision++
+        refresh()
+    }
+
+    fun addEvent(type: EvType, x: Int, y: Int) {
+        val v = view ?: return
+        if (mapBusy) return
+        if (type == EvType.HEAL && healBroken) {
+            toast("Não consegui ler $healPath; corrija o arquivo antes de criar Heal Location.")
+            return
+        }
+        val healIds = (healAll + events).filter { it.type == EvType.HEAL }.map { it.get("id") }.toSet()
+        val e = MapEventsMore.newEvent(
+            type, x.coerceIn(0, v.layout.width - 1), y.coerceIn(0, v.layout.height - 1),
+            openConst, v.name, eventLists, catalog?.flags.orEmpty(), healIds,
+        )
+        val all = (events + e).sortedBy { MapEventsMore.rank(it) }
+        commitEvents(all, all.lastIndexOf(e), "")
+    }
+
+    fun updateEvent(i: Int, key: String, change: (GEvent) -> GEvent) {
+        val e = events.getOrNull(i)?.takeIf { it.editable } ?: return
+        commitEvents(events.toMutableList().also { it[i] = change(e) }, i, "e:$i:$key")
+    }
+
+    fun moveEvent(i: Int, x: Int, y: Int) {
+        val v = view ?: return
+        val e = events.getOrNull(i)?.takeIf { it.editable } ?: return
+        val nx = x.coerceIn(0, v.layout.width - 1)
+        val ny = y.coerceIn(0, v.layout.height - 1)
+        if (e.x == nx && e.y == ny) return
+        commitEvents(events.toMutableList().also { it[i] = e.copy(x = nx, y = ny) }, i, "edrag:$i")
+    }
+
+    fun deleteEvent(i: Int) {
+        if (i !in events.indices) return
+        val after = events.toMutableList().also { it.removeAt(i) }
+        commitEvents(after, minOf(i, after.size - 1), "")
+    }
+
+    fun addClone(x: Int, y: Int) {
+        val c = catalog
+        val v = view ?: return
+        if (c == null || mapBusy) return
+        if (objects.size >= c.maxObjects) {
+            toast("Limite de ${c.maxObjects} objetos neste mapa.")
+            return
+        }
+        val e = MapEvents.newClone(c.defaultGfx, x.coerceIn(0, v.layout.width - 1), y.coerceIn(0, v.layout.height - 1), openConst)
+        commitObjects(objects + e, objects.size, "")
+    }
+
+    fun updateClone(i: Int, key: String, change: (ObjEvent) -> ObjEvent) {
+        val o = objects.getOrNull(i)?.takeIf { it.isClone } ?: return
+        commitObjects(objects.toMutableList().also { it[i] = change(o) }, i, "c:$i:$key")
+    }
+
+    /** Botão +: cria no bloco (x, y) o tipo escolhido na tabelinha (addType). */
+    fun addAt(x: Int, y: Int) {
+        when (val t = addType) {
+            "Object" -> addObject(x, y)
+            "Clone Object" -> addClone(x, y)
+            else -> EvType.ofTitle(t)?.let { addEvent(it, x, y) }
+        }
+    }
+
+    /** Duplo toque num Warp do mapa: vai para o mapa de destino. Devolve false se não há warp no bloco. */
+    fun followWarp(x: Int, y: Int): Boolean {
+        val i = events.indexOfLast { it.type == EvType.WARP && it.x == x && it.y == y }
+        if (i < 0) return false
+        goToWarp(i)
+        return true
+    }
+
+    /**
+     * Abre o mapa de destino do warp [i] e seleciona o warp ligado (dest_warp_id), se ele existir.
+     * Se o mapa ainda não tem o warp de volta, abre o mapa do mesmo jeito.
+     */
+    fun goToWarp(i: Int) {
+        val w = events.getOrNull(i)?.takeIf { it.type == EvType.WARP } ?: return
+        val c = w.get("dest_map")
+        val name = mapNameOf(c)
+        if (name == null) {
+            toast(if (c.isEmpty()) "Este warp não tem mapa de destino." else "Não achei o mapa $c neste projeto.")
+            return
+        }
+        open(name, w.get("dest_warp_id").trim().toIntOrNull() ?: -1)
+    }
+
+    private fun warpIndex(list: List<GEvent>, n: Int): Int {
+        if (n < 0) return -1
+        var k = 0
+        for ((i, e) in list.withIndex()) if (e.type == EvType.WARP) { if (k == n) return i; k++ }
+        return -1
     }
 
     private fun toast(text: String) = Toast.makeText(getApplication<Application>(), text, Toast.LENGTH_LONG).show()
@@ -349,7 +578,8 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
             savedBorders.any { (path, old) -> borders[path]?.contentEquals(old) == false } ||
             savedLayout.any { (map, old) -> mapLayout[map] != old } ||
             savedTilesets.any { (id, old) -> tilesets[id] != old } ||
-            savedObjects.any { (map, old) -> objectsByMap[map] != old }
+            savedObjects.any { (map, old) -> objectsByMap[map] != old } ||
+            savedEvents.any { (map, old) -> eventsByMap[map] != old }
     }
 
     private fun track(path: String, i: Int, before: Int) {
@@ -400,6 +630,15 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                 objectsByMap[e.map] = list
                 objects = list
                 selectedObj = (if (back) e.selBefore else e.selAfter).coerceIn(-1, list.size - 1)
+                if (selectedObj >= 0) selectedEv = -1
+                revision++
+            }
+            is Evs -> {
+                val list = if (back) e.before else e.after
+                eventsByMap[e.map] = list
+                events = list
+                selectedEv = (if (back) e.selBefore else e.selAfter).coerceIn(-1, list.size - 1)
+                if (selectedEv >= 0) selectedObj = -1
                 revision++
             }
             else -> {
@@ -429,9 +668,16 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         val maps = savedLayout.keys.mapNotNull { m -> mapLayout[m]?.takeIf { it != savedLayout[m] }?.let { m to it } }
         val sets = savedTilesets.keys.mapNotNull { id -> tilesets[id]?.takeIf { it != savedTilesets[id] }?.let { id to it } }
         val objs = savedObjects.keys.mapNotNull { m -> objectsByMap[m]?.takeIf { it != savedObjects[m] }?.let { m to it } }
+        val evs = savedEvents.keys.mapNotNull { m -> eventsByMap[m]?.takeIf { it != savedEvents[m] }?.let { m to it } }
+        val evBefore = evs.associate { (m, _) -> m to savedEvents[m].orEmpty() }
+        val evConsts = evs.associate { (m, _) -> m to mapConsts[m].orEmpty() }
+        val healBase = healAll
+        val healText0 = healText
         saving = true
         viewModelScope.launch {
             var text = "Salvo"
+            var newHeal: List<GEvent>? = null
+            var newHealText: String? = null
             try {
                 withContext(Dispatchers.IO) {
                     fun read(p: String) = f.readBytes(p) ?: throw MapLoadException("Não consegui ler $p.")
@@ -443,6 +689,23 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                     for ((m, list) in objs) {
                         val p = "data/maps/$m/map.json"
                         f.writeBytes(p, MapEvents.writeObjects(String(read(p)), list).toByteArray())
+                    }
+                    for ((m, list) in evs) {
+                        val p = "data/maps/$m/map.json"
+                        f.writeBytes(p, MapEventsMore.writeMapEvents(String(read(p)), evBefore[m].orEmpty(), list, evCfg).toByteArray())
+                    }
+                    val healEdits = LinkedHashMap<String, List<GEvent>>()
+                    for ((m, list) in evs) {
+                        val c = evConsts[m].orEmpty()
+                        val mine = list.filter { it.type == EvType.HEAL }
+                        if (c.isNotEmpty() && mine != MapEventsMore.healOf(healBase, c)) healEdits[c] = mine
+                    }
+                    if (healEdits.isNotEmpty() && !healBroken) {
+                        val merged = MapEventsMore.mergeHeal(healBase, healEdits)
+                        val txt = MapEventsMore.writeHeal(healText0, merged, evCfg)
+                        f.writeBytes(healPath, txt.toByteArray())
+                        newHeal = merged
+                        newHealText = txt
                     }
                     if (sets.isNotEmpty()) {
                         val p = "data/layouts/layouts.json"
@@ -459,6 +722,11 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                 savedLayout.putAll(maps)
                 savedTilesets.putAll(sets)
                 savedObjects.putAll(objs)
+                savedEvents.putAll(evs)
+                newHeal?.let {
+                    healAll = it
+                    healText = newHealText
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -761,6 +1029,16 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         pending.clear()
         objectsByMap.clear()
         savedObjects.clear()
+        eventsByMap.clear()
+        savedEvents.clear()
+        mapConsts.clear()
+        events = emptyList()
+        selectedEv = -1
+        eventLists = null
+        healAll = emptyList()
+        healText = null
+        healBroken = false
+        openConst = ""
         sprites.clear()
         spriteAsked.clear()
         objects = emptyList()
@@ -805,6 +1083,16 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 catalog = ev.first
                 applyEventCfg(ev.second)
+                val more = withContext(Dispatchers.IO) {
+                    runCatching { EventLists.load(f) }.getOrNull() to f.readText(healPath)
+                }
+                eventLists = more.first
+                healText = more.second
+                try {
+                    healAll = MapEventsMore.parseHeal(more.second, evCfg)
+                } catch (e: Exception) {
+                    healBroken = true
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -819,22 +1107,27 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         expanded = if (label in expanded) expanded - label else expanded + label
     }
 
-    fun open(name: String) {
+    fun open(name: String, selectWarp: Int = -1) {
         selected = name
         job?.cancel()
         mapBusy = true
         message = ""
         job = viewModelScope.launch {
             try {
-                val loaded = withContext(Dispatchers.IO) { build(name) to objectsOf(name) }
+                val loaded = withContext(Dispatchers.IO) { Triple(build(name), objectsOf(name), eventsOf(name)) }
                 view = loaded.first
                 objects = loaded.second
+                events = loaded.third
+                openConst = mapConsts[name].orEmpty()
                 selectedObj = -1
+                selectedEv = warpIndex(loaded.third, selectWarp)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 view = null
                 objects = emptyList()
+                events = emptyList()
+                selectedEv = -1
                 message = e.message ?: e.javaClass.simpleName
             }
             mapBusy = false

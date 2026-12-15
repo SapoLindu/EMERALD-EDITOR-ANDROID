@@ -445,7 +445,7 @@ private fun MapCenter(vm: MapsViewModel) {
         vm.addRequest = false
         if (v != null && size.width > 0) {
             val c = zoom * density * 16f
-            vm.addObject(floor((size.width / 2f - offset.x) / c).toInt(), floor((size.height / 2f - offset.y) / c).toInt())
+            vm.addAt(floor((size.width / 2f - offset.x) / c).toInt(), floor((size.height / 2f - offset.y) / c).toInt())
         }
     }
     // Sprites dos objetos do mapa (e do que for escolhido no painel) carregam fora da thread da tela
@@ -478,7 +478,13 @@ private fun MapCenter(vm: MapsViewModel) {
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .onSizeChanged { size = it }
                 .pointerInput(v) {
-                    detectTapGestures(onDoubleTap = { p -> if (vm.tool == MapTool.MOVE || vm.tool == MapTool.EVENTS) stripAt(p)?.let { vm.open(it.mapName) } })
+                    detectTapGestures(onDoubleTap = { p ->
+                        // Eventos: toque duplo num Warp abre o mapa de destino (e seleciona o warp ligado)
+                        val cs = zoom * density * 16f
+                        val warp = vm.tool == MapTool.EVENTS &&
+                            vm.followWarp(floor((p.x - offset.x) / cs).toInt(), floor((p.y - offset.y) / cs).toInt())
+                        if (!warp && (vm.tool == MapTool.MOVE || vm.tool == MapTool.EVENTS)) stripAt(p)?.let { vm.open(it.mapName) }
+                    })
                 }
                 .pointerInput(v) {
                     // Um dedo: ferramenta. Dois dedos: zoom/arraste, ou desfazer num toque rápido.
@@ -499,7 +505,7 @@ private fun MapCenter(vm: MapsViewModel) {
                         }
                         var last = cell(down.position)
                         // Eventos: só arrasta o objeto que já está selecionado; o resto anda pelo mapa
-                        val dragObj = if (events && inside(last) && vm.selectedObj >= 0 && vm.objectAt(last.x, last.y) == vm.selectedObj) vm.selectedObj else -1
+                        val dragObj = if (events && inside(last) && vm.selectionAt(last.x, last.y)) 1 else -1
                         var dragging = false
                         var multi = false
                         var fingers = 1
@@ -577,7 +583,7 @@ private fun MapCenter(vm: MapsViewModel) {
                                 change.consume()
                             } else if (change != null && dragging && dragObj >= 0) {
                                 val now = cell(change.position)
-                                if (inside(now)) vm.moveObject(dragObj, now.x, now.y)
+                                if (inside(now)) vm.moveSelected(now.x, now.y)
                                 change.consume()
                             } else if (change != null && dragging && tool == MapTool.MOVE) {
                                 offset = clampOffset(offset + event.calculatePan(), zoom)
@@ -721,7 +727,15 @@ private fun MapCenter(vm: MapsViewModel) {
                                 drawRect(Color(0xAA00C853), Offset(offset.x + o.x * bs, offset.y + o.y * bs), Size(bs, bs))
                             }
                         }
+                        // Outros eventos: um quadrado colorido por tipo (cores na lista do painel)
+                        vm.events.forEach { ev ->
+                            val tl = Offset(offset.x + ev.x * bs, offset.y + ev.y * bs)
+                            val c = evColor(ev.type)
+                            drawRect(c.copy(alpha = 0.55f), tl, Size(bs, bs))
+                            drawRect(c, tl, Size(bs, bs), style = Stroke(width = 2f))
+                        }
                         vm.objects.getOrNull(vm.selectedObj)?.let { box(it.x, it.y, 1, 1, Color.White) }
+                        vm.events.getOrNull(vm.selectedEv)?.let { box(it.x, it.y, 1, 1, Color.White) }
                     }
                     val h = hover
                     if (h != null && ghost != null && stamp != null) {
