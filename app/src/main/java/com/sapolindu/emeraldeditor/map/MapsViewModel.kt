@@ -117,7 +117,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         tool = MapTool.HEADER
     }
 
-    /** Botão Wilds: abre a tela de Wild Pokémon do mapa (por enquanto em branco). */
+    /** Botão Wilds: abre a tela de Wild Pokémon do mapa (abas por tipo de encontro + tabela, como o Porymap). */
     fun showWilds() {
         if (tool == MapTool.WILDS) return
         endStroke()
@@ -125,6 +125,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         awaitingArea = null
         stamp = null
         tool = MapTool.WILDS
+        loadWilds()
     }
     /** Muda a cada edição para a tela redesenhar. */
     var revision by mutableIntStateOf(0); private set
@@ -150,6 +151,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
     private class Tilesets(val id: String, val before: Pair<String, String>, val after: Pair<String, String>) : Edit()
     private class Objects(val map: String, val before: List<ObjEvent>, val after: List<ObjEvent>, val selBefore: Int, val selAfter: Int) : Edit()
     private class HeaderEdit(val map: String, val before: MapHeader, val after: MapHeader) : Edit()
+    private class WildEdit(val map: String, val before: List<WildGroup>, val after: List<WildGroup>) : Edit()
     /** Conexões: uma jogada pode mexer em vários mapas (o vizinho, com o espelho ligado). */
     private class ConnEdit(val before: Map<String, List<MapConnection>>, val after: Map<String, List<MapConnection>>) : Edit()
     private class Evs(val map: String, val before: List<GEvent>, val after: List<GEvent>, val selBefore: Int, val selAfter: Int) : Edit()
@@ -191,6 +193,67 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         push(v.name, HeaderEdit(v.name, before, h))
         headerByMap[v.name] = h
         header = h
+        refresh()
+    }
+
+    // ───────────────────────── Wild Pokémon (src/data/wild_encounters.json) ─────────────────────────
+
+    /** Tipos de encontro (land_mons, water_mons...) e limites; null até carregar (ou se o arquivo não abriu). */
+    var wildDoc by mutableStateOf<WildDoc?>(null); private set
+    var wildError by mutableStateOf(""); private set
+    var wildLoading by mutableStateOf(false); private set
+    /** Muda a cada edição/desfazer para a tela redesenhar. */
+    var wildRev by mutableIntStateOf(0); private set
+    private val wildByMap = HashMap<String, List<WildGroup>>()
+    private val savedWild = HashMap<String, List<WildGroup>>()
+    private var wildTried = false
+
+    private fun loadWilds() {
+        val f = files ?: return
+        if (wildTried || wildLoading) return
+        wildTried = true
+        wildLoading = true
+        viewModelScope.launch {
+            try {
+                val d = withContext(Dispatchers.IO) { WildData.load(f) }
+                wildDoc = d
+                wildError = ""
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                wildError = e.message ?: e.javaClass.simpleName
+            }
+            wildLoading = false
+        }
+    }
+
+    /** Grupos do mapa aberto, já com as edições ainda não salvas. */
+    fun wildGroups(): List<WildGroup> {
+        val v = view ?: return emptyList()
+        wildByMap[v.name]?.let { return it }
+        return wildDoc?.byMap?.get(mapConsts[v.name].orEmpty()).orEmpty()
+    }
+
+    /** O label já existe em outro mapa (ou neste)? O Porymap exige identificador único. */
+    fun wildLabelTaken(label: String): Boolean {
+        val d = wildDoc ?: return false
+        val v = view ?: return false
+        val c = mapConsts[v.name].orEmpty()
+        return d.byMap.any { (k, l) -> k != c && l.any { it.label == label } } ||
+            wildGroups().any { it.label == label } ||
+            wildByMap.any { (m, l) -> m != v.name && l.any { it.label == label } }
+    }
+
+    /** Troca os grupos do mapa aberto; entra no desfazer e no Salvar. */
+    fun updateWilds(list: List<WildGroup>) {
+        val v = view ?: return
+        val before = wildGroups()
+        if (before == list) return
+        endStroke()
+        savedWild.getOrPut(v.name) { before }
+        push(v.name, WildEdit(v.name, before, list))
+        wildByMap[v.name] = list
+        wildRev++
         refresh()
     }
 
@@ -809,7 +872,8 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
             savedObjects.any { (map, old) -> objectsByMap[map] != old } ||
             savedEvents.any { (map, old) -> eventsByMap[map] != old } ||
             savedHeaders.any { (map, old) -> headerByMap[map] != old } ||
-            savedConns.any { (map, old) -> connsByMap[map] != old }
+            savedConns.any { (map, old) -> connsByMap[map] != old } ||
+            savedWild.any { (map, old) -> wildByMap[map] != old }
     }
 
     private fun track(path: String, i: Int, before: Int) {
@@ -876,6 +940,10 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                 headerByMap[e.map] = h
                 header = h
             }
+            is WildEdit -> {
+                wildByMap[e.map] = if (back) e.before else e.after
+                wildRev++
+            }
             is ConnEdit -> {
                 for ((n, l) in (if (back) e.before else e.after)) connsByMap[n] = l
                 conns = connsByMap[v.name] ?: conns
@@ -915,6 +983,8 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         val heads = savedHeaders.keys.mapNotNull { m -> headerByMap[m]?.takeIf { it != savedHeaders[m] }?.let { m to it } }
         val headBefore = heads.associate { (m, _) -> m to savedHeaders[m]!! }
         val cons = savedConns.keys.mapNotNull { m -> connsByMap[m]?.takeIf { it != savedConns[m] }?.let { m to it } }
+        val wilds = savedWild.keys.mapNotNull { m -> wildByMap[m]?.takeIf { it != savedWild[m] }?.let { m to it } }
+        val wildConsts = wilds.associate { (m, _) -> m to mapConsts[m].orEmpty() }
         val healBase = healAll
         val healText0 = healText
         saving = true
@@ -945,6 +1015,15 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                     for ((m, list) in cons) {
                         val p = "data/maps/$m/map.json"
                         f.writeBytes(p, MapConns.write(String(read(p)), list).toByteArray())
+                    }
+                    if (wilds.isNotEmpty()) {
+                        val edits = LinkedHashMap<String, List<WildGroup>>()
+                        for ((m, list) in wilds) {
+                            val c = wildConsts[m].orEmpty()
+                            if (c.isEmpty()) throw MapLoadException("Não sei a constante (MAP_...) de $m para gravar os wilds.")
+                            edits[c] = list
+                        }
+                        f.writeBytes(WildData.PATH, WildData.apply(String(read(WildData.PATH)), edits).toByteArray())
                     }
                     val healEdits = LinkedHashMap<String, List<GEvent>>()
                     for ((m, list) in evs) {
@@ -977,6 +1056,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                 savedEvents.putAll(evs)
                 savedHeaders.putAll(heads)
                 savedConns.putAll(cons)
+                savedWild.putAll(wilds)
                 newHeal?.let {
                     healAll = it
                     healText = newHealText
@@ -1289,6 +1369,13 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         savedHeaders.clear()
         connsByMap.clear()
         savedConns.clear()
+        wildDoc = null
+        wildError = ""
+        wildLoading = false
+        wildTried = false
+        wildByMap.clear()
+        savedWild.clear()
+        wildRev++
         conns = emptyList()
         connSel = -1
         connsDirty = false
