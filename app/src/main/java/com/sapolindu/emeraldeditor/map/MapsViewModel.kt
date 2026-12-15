@@ -44,6 +44,9 @@ class MetatileSheet(val image: ImageBitmap, val cols: Int, val total: Int, val p
 
 class ConnStrip(val mapName: String, val spec: StripSpec, val image: ImageBitmap)
 
+/** Faixa do vizinho para o editor de conexões: só a borda (7 blocos nos lados, 5 em cima/baixo), sem posição; [cw]x[ch] = tamanho do mapa vizinho inteiro. */
+class ConnPreview(val direction: String, val mapName: String, val spec: StripSpec, val image: ImageBitmap, val cw: Int, val ch: Int)
+
 class MapView(val name: String, val layout: LayoutInfo, val chunks: List<MapChunk>, val sheet: MetatileSheet, val strips: List<ConnStrip>,
     val blocks: IntArray, val renderer: MapRenderer,
     val border: IntArray) {
@@ -319,6 +322,23 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
             la.removeAt(i)
             if (mirrorConns && b != null) mirrorEdit(tx, a, b, old) { null }
             Unit
+        }
+    }
+
+    /** Faixas dos vizinhos das conexões [list] (null onde não dá: dive/emerge, mapa não achado). Roda fora da thread da tela. */
+    suspend fun connPreviews(list: List<MapConnection>): List<ConnPreview?> = withContext(Dispatchers.IO) {
+        list.map { c ->
+            try {
+                val other = mapNameOf(c.mapId) ?: return@map null
+                val l = layoutOf(other, mapJson(other))
+                val spec = MapConn.crop(c.direction, l.width, l.height) ?: return@map null
+                val px = sessionOf(l).renderer.renderCrop(blocksOf(l), l.width, spec)
+                ConnPreview(c.direction, other, spec, bitmap(px, spec.w * 16, spec.h * 16), l.width, l.height)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
         }
     }
 

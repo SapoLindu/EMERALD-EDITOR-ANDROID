@@ -55,7 +55,9 @@ internal fun ConnectionsScreen(vm: MapsViewModel) {
             }
             return@Surface
         }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.fillMaxSize()) {
+        ConnectionsCanvas(vm, Modifier.fillMaxWidth().weight(1f))
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(vm.selected, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Row(
                 Modifier.fillMaxWidth().clickable { vm.mirrorConns = !vm.mirrorConns },
@@ -98,6 +100,7 @@ internal fun ConnectionsScreen(vm: MapsViewModel) {
                 }
             }
             OutlinedButton(onClick = { picker = "newdir" }) { Text("+ Adicionar conexão") }
+        }
         }
 
         val p = picker
