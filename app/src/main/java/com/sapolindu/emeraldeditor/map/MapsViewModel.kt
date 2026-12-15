@@ -30,8 +30,8 @@ class MapChunk(val bx: Int, val by: Int, val wPx: Int, val hPx: Int, val bitmap:
 
 enum class PanelTab(val title: String) { TILES("Tiles"), COLLISION("Colisão"), PREFABS("Prefabs"), DATA("Dados") }
 
-/** EVENTS: modo Eventos. Não desenha; no mapa só move/dá zoom (igual à ferramenta Mover). */
-enum class MapTool { MOVE, PENCIL, FILL, PICKER, SELECT, EVENTS }
+/** EVENTS: modo Eventos. HEADER: modo Header (tela cheia, sem mapa). Nenhum dos dois desenha. */
+enum class MapTool { MOVE, PENCIL, FILL, PICKER, SELECT, EVENTS, HEADER }
 
 /**
  * Área de transferência. values: -1 = vazio. Copiada do mapa leva colisão/elevação (fromMap);
@@ -83,9 +83,19 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Botão Map: volta ao modo Mapa (ferramenta Mover). */
     fun showMap() {
-        if (tool != MapTool.EVENTS) return
+        if (tool != MapTool.EVENTS && tool != MapTool.HEADER) return
         endObjStroke()
         tool = MapTool.MOVE
+    }
+
+    /** Botão Header: abre o formulário do cabeçalho do mapa (como o Header do Porymap). */
+    fun showHeader() {
+        if (tool == MapTool.HEADER) return
+        endStroke()
+        endObjStroke()
+        awaitingArea = null
+        stamp = null
+        tool = MapTool.HEADER
     }
     /** Muda a cada edição para a tela redesenhar. */
     var revision by mutableIntStateOf(0); private set
@@ -110,6 +120,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
     private class MapLayout(val map: String, val before: String, val after: String) : Edit()
     private class Tilesets(val id: String, val before: Pair<String, String>, val after: Pair<String, String>) : Edit()
     private class Objects(val map: String, val before: List<ObjEvent>, val after: List<ObjEvent>, val selBefore: Int, val selAfter: Int) : Edit()
+    private class HeaderEdit(val map: String, val before: MapHeader, val after: MapHeader) : Edit()
     private class Evs(val map: String, val before: List<GEvent>, val after: List<GEvent>, val selBefore: Int, val selAfter: Int) : Edit()
     private class History { val undo = ArrayList<Edit>(); val redo = ArrayList<Edit>() }
 
@@ -125,6 +136,32 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
     var showBorder by mutableStateOf(false)
     var layoutIds by mutableStateOf<List<String>>(emptyList()); private set
     var tilesetNames by mutableStateOf(emptyList<String>() to emptyList<String>()); private set
+
+    // ───────────────────────── Header do mapa (campos do topo do map.json) ─────────────────────────
+
+    var header by mutableStateOf<MapHeader?>(null); private set
+    var headerLists by mutableStateOf<HeaderLists?>(null); private set
+    /** enable_map_allow_flags: mostra Allow Running/Biking/Escaping. */
+    var headerAllowFlags by mutableStateOf(true); private set
+    /** enable_floor_number: mostra o Floor Number. */
+    var headerFloor by mutableStateOf(false); private set
+    private val headerByMap = HashMap<String, MapHeader>()
+    private val savedHeaders = HashMap<String, MapHeader>()
+
+    private fun headerOf(name: String): MapHeader = headerByMap[name] ?: MapHeaders.parse(mapJson(name))
+
+    /** Troca o header do mapa aberto; entra no desfazer e no Salvar. */
+    fun setHeader(h: MapHeader) {
+        val v = view ?: return
+        val before = header ?: return
+        if (before == h) return
+        endStroke()
+        savedHeaders.getOrPut(v.name) { before }
+        push(v.name, HeaderEdit(v.name, before, h))
+        headerByMap[v.name] = h
+        header = h
+        refresh()
+    }
 
     // ───────────────────────── Eventos (object_events do map.json) ─────────────────────────
 
@@ -177,6 +214,8 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         val fr = cfg.firered
         defaultElevation = Regex("(?m)^default_elevation\\s*=\\s*(\\d+)").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 3
         typedObjects = flag("enable_event_clone_object", fr)
+        headerAllowFlags = flag("enable_map_allow_flags", cfg.version != "pokeruby")
+        headerFloor = flag("enable_floor_number", fr)
         evCfg = EvCfg(
             hiddenQty = flag("enable_hidden_item_quantity", fr),
             hiddenUnderfoot = flag("enable_hidden_item_requires_itemfinder", fr),
@@ -579,7 +618,8 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
             savedLayout.any { (map, old) -> mapLayout[map] != old } ||
             savedTilesets.any { (id, old) -> tilesets[id] != old } ||
             savedObjects.any { (map, old) -> objectsByMap[map] != old } ||
-            savedEvents.any { (map, old) -> eventsByMap[map] != old }
+            savedEvents.any { (map, old) -> eventsByMap[map] != old } ||
+            savedHeaders.any { (map, old) -> headerByMap[map] != old }
     }
 
     private fun track(path: String, i: Int, before: Int) {
@@ -641,6 +681,11 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                 if (selectedEv >= 0) selectedObj = -1
                 revision++
             }
+            is HeaderEdit -> {
+                val h = if (back) e.before else e.after
+                headerByMap[e.map] = h
+                header = h
+            }
             else -> {
                 applyData(e, back)
                 open(v.name)
@@ -671,6 +716,8 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         val evs = savedEvents.keys.mapNotNull { m -> eventsByMap[m]?.takeIf { it != savedEvents[m] }?.let { m to it } }
         val evBefore = evs.associate { (m, _) -> m to savedEvents[m].orEmpty() }
         val evConsts = evs.associate { (m, _) -> m to mapConsts[m].orEmpty() }
+        val heads = savedHeaders.keys.mapNotNull { m -> headerByMap[m]?.takeIf { it != savedHeaders[m] }?.let { m to it } }
+        val headBefore = heads.associate { (m, _) -> m to savedHeaders[m]!! }
         val healBase = healAll
         val healText0 = healText
         saving = true
@@ -693,6 +740,10 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                     for ((m, list) in evs) {
                         val p = "data/maps/$m/map.json"
                         f.writeBytes(p, MapEventsMore.writeMapEvents(String(read(p)), evBefore[m].orEmpty(), list, evCfg).toByteArray())
+                    }
+                    for ((m, h) in heads) {
+                        val p = "data/maps/$m/map.json"
+                        f.writeBytes(p, MapHeaders.write(String(read(p)), headBefore[m]!!, h).toByteArray())
                     }
                     val healEdits = LinkedHashMap<String, List<GEvent>>()
                     for ((m, list) in evs) {
@@ -723,6 +774,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                 savedTilesets.putAll(sets)
                 savedObjects.putAll(objs)
                 savedEvents.putAll(evs)
+                savedHeaders.putAll(heads)
                 newHeal?.let {
                     healAll = it
                     healText = newHealText
@@ -1031,6 +1083,10 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         savedObjects.clear()
         eventsByMap.clear()
         savedEvents.clear()
+        headerByMap.clear()
+        savedHeaders.clear()
+        header = null
+        headerLists = null
         mapConsts.clear()
         events = emptyList()
         selectedEv = -1
@@ -1087,6 +1143,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                     runCatching { EventLists.load(f) }.getOrNull() to f.readText(healPath)
                 }
                 eventLists = more.first
+                headerLists = withContext(Dispatchers.IO) { runCatching { HeaderLists.load(f) }.getOrNull() }
                 healText = more.second
                 try {
                     healAll = MapEventsMore.parseHeal(more.second, evCfg)
@@ -1115,7 +1172,9 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         job = viewModelScope.launch {
             try {
                 val loaded = withContext(Dispatchers.IO) { Triple(build(name), objectsOf(name), eventsOf(name)) }
+                val hdr = withContext(Dispatchers.IO) { runCatching { headerOf(name) }.getOrNull() }
                 view = loaded.first
+                header = hdr
                 objects = loaded.second
                 events = loaded.third
                 openConst = mapConsts[name].orEmpty()
@@ -1125,6 +1184,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 view = null
+                header = null
                 objects = emptyList()
                 events = emptyList()
                 selectedEv = -1

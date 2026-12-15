@@ -132,8 +132,10 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
             ActionButton(R.drawable.ic_undo, "Desfazer", vm.canUndo) { vm.undo() }
             ActionButton(R.drawable.ic_redo, "Refazer", vm.canRedo) { vm.redo() }
             ActionButton(R.drawable.ic_save, "Salvar", vm.unsaved) { vm.save() }
-            BarButton("Mapas") { leftState = if (curLeft() > 0f) 0f else 190f }
-            BarButton(if (vm.tool == MapTool.EVENTS) "Painel" else "Tiles") { rightState = if (curRight() > 0f) 0f else 230f }
+            if (vm.tool != MapTool.HEADER) {
+                BarButton("Mapas") { leftState = if (curLeft() > 0f) 0f else 190f }
+                BarButton(if (vm.tool == MapTool.EVENTS) "Painel" else "Tiles") { rightState = if (curRight() > 0f) 0f else 230f }
+            }
         }
     }
 
@@ -156,27 +158,15 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
                         modifier = Modifier.widthIn(max = 180.dp).padding(end = 12.dp),
                     )
                 }
-                Row(
-                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(if (wide) 10.dp else 6.dp),
-                ) {
-                    val btn = if (wide) 40.dp else 36.dp
-                    val inEvents = vm.tool == MapTool.EVENTS
-                    // Mover vale nos dois modos; as ferramentas de desenhar só existem no modo Mapa
-                    ToolButton(R.drawable.tool_move, "Mover", btn, vm.tool == MapTool.MOVE || inEvents) { if (!inEvents) vm.tool = MapTool.MOVE }
-                    if (inEvents) {
-                        ToolButton(R.drawable.tool_add, "Novo evento", btn, false) { showNewEvent = true }
-                    } else {
-                        ToolButton(R.drawable.tool_pencil, "Pincel", btn, vm.tool == MapTool.PENCIL) { vm.tool = MapTool.PENCIL }
-                        ToolButton(R.drawable.tool_fill, "Balde de tinta", btn, vm.tool == MapTool.FILL) { vm.tool = MapTool.FILL }
-                        ToolButton(R.drawable.tool_picker, "Conta-gotas", btn, vm.tool == MapTool.PICKER) { vm.tool = MapTool.PICKER }
-                        ToolButton(R.drawable.tool_select, "Seleção", btn, vm.tool == MapTool.SELECT) {
-                            if (vm.tool == MapTool.SELECT) vm.stamp = null
-                            vm.tool = MapTool.SELECT
-                        }
-                    }
-                    // Modo atual: botão claro e com borda grossa; o outro fica escurecido
-                    ToolButton(R.drawable.tool_map, "Map", btn, !inEvents, dim = inEvents) { vm.showMap() }
+                val btn = if (wide) 40.dp else 36.dp
+                val gap = if (wide) 10.dp else 6.dp
+                val inEvents = vm.tool == MapTool.EVENTS
+                val inHeader = vm.tool == MapTool.HEADER
+                val inMap = !inEvents && !inHeader
+                // Botões de janela (Map / Eventos / Header): sempre no mesmo lugar, não mudam de posição entre os modos.
+                // Modo atual: botão claro e com borda grossa; os outros ficam escurecidos.
+                Row(Modifier.padding(start = 2.dp), horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
+                    ToolButton(R.drawable.tool_map, "Map", btn, inMap, dim = !inMap) { vm.showMap() }
                     ToolButton(
                         when (vm.gameVersion) {
                             "pokefirered" -> R.drawable.tool_events_fr
@@ -185,6 +175,40 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
                         },
                         "Eventos", btn, inEvents, dim = !inEvents,
                     ) { vm.showEvents() }
+                    ToolButton(R.drawable.tool_header, "Header", btn, inHeader, dim = !inHeader) { vm.showHeader() }
+                }
+                // Separador: o que vem depois são as ferramentas de edição da janela atual
+                Box(
+                    Modifier
+                        .padding(horizontal = if (wide) 10.dp else 6.dp)
+                        .width(2.dp)
+                        .height(btn - 6.dp)
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                )
+                Row(
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    when {
+                        inHeader -> {} // o Header não tem ferramentas na barra: os campos ficam na tela cheia
+                        inEvents -> {
+                            // O modo Eventos só tem Mover (já ativo) e Novo evento
+                            ToolButton(R.drawable.tool_move, "Mover", btn, true) { }
+                            ToolButton(R.drawable.tool_add, "Novo evento", btn, false) { showNewEvent = true }
+                        }
+                        else -> {
+                            ToolButton(R.drawable.tool_move, "Mover", btn, vm.tool == MapTool.MOVE) { vm.tool = MapTool.MOVE }
+                            ToolButton(R.drawable.tool_pencil, "Pincel", btn, vm.tool == MapTool.PENCIL) { vm.tool = MapTool.PENCIL }
+                            ToolButton(R.drawable.tool_fill, "Balde de tinta", btn, vm.tool == MapTool.FILL) { vm.tool = MapTool.FILL }
+                            ToolButton(R.drawable.tool_picker, "Conta-gotas", btn, vm.tool == MapTool.PICKER) { vm.tool = MapTool.PICKER }
+                            ToolButton(R.drawable.tool_select, "Seleção", btn, vm.tool == MapTool.SELECT) {
+                                if (vm.tool == MapTool.SELECT) vm.stamp = null
+                                vm.tool = MapTool.SELECT
+                            }
+                        }
+                    }
                 }
                 if (wide) actions()
             }
@@ -196,7 +220,8 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) { actions() }
             }
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
                 val maxW = this.maxWidth
                 val total = maxW.value
                 fun maxLeft() = max(0f, total - (2 * HANDLE_DP) - MIN_CENTER_DP - curRight())
@@ -225,6 +250,8 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
                         }
                     }
                 }
+            }
+            if (vm.tool == MapTool.HEADER) HeaderScreen(vm)
             }
         }
         PrefabDialogs(vm) { if (!wide) rightState = 0f }
@@ -616,7 +643,7 @@ private fun MapCenter(vm: MapsViewModel) {
                                 MapTool.PENCIL -> vm.paint(last.x, last.y, last.x, last.y)
                                 MapTool.FILL -> vm.fill(last.x, last.y)
                                 MapTool.PICKER -> vm.pick(last.x, last.y)
-                                MapTool.MOVE, MapTool.SELECT, MapTool.EVENTS -> {}
+                                MapTool.MOVE, MapTool.SELECT, MapTool.EVENTS, MapTool.HEADER -> {}
                             }
                             vm.endStroke()
                         }
