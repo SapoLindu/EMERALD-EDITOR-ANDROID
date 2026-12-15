@@ -11,7 +11,14 @@ interface ProjectFiles {
 class MapLoadException(message: String) : Exception(message)
 
 /** Opcoes do projeto (porymap.project.cfg) que mudam como os metatiles sao lidos. */
-class ProjectCfg(val tripleLayer: Boolean, val firered: Boolean) {
+class ProjectCfg(
+    val tripleLayer: Boolean,
+    val firered: Boolean,
+    /** base_game_version: pokeemerald, pokefirered ou pokeruby. */
+    val version: String = if (firered) "pokefirered" else "pokeemerald",
+    /** prefabs_filepath, relativo à raiz do projeto. */
+    val prefabsPath: String = "prefabs.json",
+) {
     val primaryTiles get() = if (firered) 640 else 512
     val primaryMetatiles get() = if (firered) 640 else 512
     val primaryPals get() = if (firered) 7 else 6
@@ -21,13 +28,20 @@ class ProjectCfg(val tripleLayer: Boolean, val firered: Boolean) {
         fun parse(text: String?): ProjectCfg {
             var triple = false
             var firered = false
+            var version = "pokeemerald"
+            var prefabs = "prefabs.json"
             text?.lineSequence()?.forEach { line ->
                 val k = line.substringBefore('=', "").trim()
                 val v = line.substringAfter('=', "").trim()
                 if (k == "enable_triple_layer_metatiles") triple = v == "1" || v.equals("true", true)
-                if (k == "base_game_version") firered = v == "pokefirered"
+                if (k == "base_game_version") {
+                    firered = v == "pokefirered"
+                    if (v.isNotEmpty()) version = v
+                }
+                // caminho absoluto não dá para abrir pelo SAF: fica o padrão
+                if (k == "prefabs_filepath" && v.isNotEmpty() && !v.startsWith("/") && !v.contains(":")) prefabs = v.removePrefix("./")
             }
-            return ProjectCfg(triple, firered)
+            return ProjectCfg(triple, firered, version, prefabs)
         }
     }
 }

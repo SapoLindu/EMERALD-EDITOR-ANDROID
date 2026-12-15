@@ -167,6 +167,14 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
                         if (vm.tool == MapTool.SELECT) vm.stamp = null
                         vm.tool = MapTool.SELECT
                     }
+                    ToolButton(
+                        when (vm.gameVersion) {
+                            "pokefirered" -> R.drawable.tool_events_fr
+                            "pokeruby" -> R.drawable.tool_events_rs
+                            else -> R.drawable.tool_events_em
+                        },
+                        "Eventos", btn, vm.tool == MapTool.EVENTS,
+                    ) { vm.toggleEvents() }
                 }
                 if (wide) actions()
             }
@@ -203,12 +211,13 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
                     ) { if (curRight() <= 0f) rightState = min(230f, maxRight()) }
                     if (rw > 0f) {
                         Box(Modifier.width(rw.dp).fillMaxHeight()) {
-                            if (rw >= MIN_PANEL_DP) RightPanel(vm)
+                            if (rw >= MIN_PANEL_DP) RightPanel(vm) { if (!wide) rightState = 0f }
                         }
                     }
                 }
             }
         }
+        PrefabDialogs(vm) { if (!wide) rightState = 0f }
     }
 }
 
@@ -278,7 +287,7 @@ private fun PaneHandle(onDelta: (Float) -> Unit, onEnd: () -> Unit, onTap: () ->
 }
 
 @Composable
-private fun CompactField(
+internal fun CompactField(
     value: String,
     onChange: (String) -> Unit,
     hint: String,
@@ -443,7 +452,7 @@ private fun MapCenter(vm: MapsViewModel) {
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .onSizeChanged { size = it }
                 .pointerInput(v) {
-                    detectTapGestures(onDoubleTap = { p -> if (vm.tool == MapTool.MOVE) stripAt(p)?.let { vm.open(it.mapName) } })
+                    detectTapGestures(onDoubleTap = { p -> if (vm.tool == MapTool.MOVE || vm.tool == MapTool.EVENTS) stripAt(p)?.let { vm.open(it.mapName) } })
                 }
                 .pointerInput(v) {
                     // Um dedo: ferramenta. Dois dedos: zoom/arraste, ou desfazer num toque rápido.
@@ -456,7 +465,12 @@ private fun MapCenter(vm: MapsViewModel) {
                         IntOffset(c.x.coerceIn(0, v!!.layout.width - 1), c.y.coerceIn(0, v.layout.height - 1))
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        var tool = if (vm.collisionMode && vm.tool == MapTool.SELECT) MapTool.PICKER else vm.tool
+                        val events = vm.tool == MapTool.EVENTS
+                        var tool = when {
+                            events -> MapTool.MOVE
+                            vm.collisionMode && vm.tool == MapTool.SELECT -> MapTool.PICKER
+                            else -> vm.tool
+                        }
                         var last = cell(down.position)
                         var dragging = false
                         var multi = false
@@ -480,7 +494,7 @@ private fun MapCenter(vm: MapsViewModel) {
                             }
                         }
                         while (true) {
-                            val event = if (!held && !moved && !multi && !pasting && inside(cell(down.position))) {
+                            val event = if (!events && !held && !moved && !multi && !pasting && inside(cell(down.position))) {
                                 withTimeoutOrNull(max(1L, deadline - SystemClock.uptimeMillis())) { awaitPointerEvent() }
                             } else {
                                 awaitPointerEvent()
@@ -548,7 +562,7 @@ private fun MapCenter(vm: MapsViewModel) {
                         if (!multi) {
                             if (pasting) hover?.let { if (inside(it)) vm.paste(it.x, it.y) } // soltar fora do mapa cancela
                             val sel = selection
-                            if (anchor != null && sel != null) vm.copyFromMap(sel.first.x, sel.first.y, sel.second.x, sel.second.y)
+                            if (anchor != null && sel != null) vm.selectArea(sel.first.x, sel.first.y, sel.second.x, sel.second.y)
                         }
                         hover = null
                         selection = null
@@ -559,7 +573,7 @@ private fun MapCenter(vm: MapsViewModel) {
                                 MapTool.PENCIL -> vm.paint(last.x, last.y, last.x, last.y)
                                 MapTool.FILL -> vm.fill(last.x, last.y)
                                 MapTool.PICKER -> vm.pick(last.x, last.y)
-                                MapTool.MOVE, MapTool.SELECT -> {}
+                                MapTool.MOVE, MapTool.SELECT, MapTool.EVENTS -> {}
                             }
                             vm.endStroke()
                         }
@@ -606,7 +620,7 @@ private fun MapCenter(vm: MapsViewModel) {
                         size = Size(v.wPx * s, v.hPx * s),
                         style = Stroke(width = 1f),
                     )
-                    if (vm.collisionMode) {
+                    if (vm.collisionMode && vm.tool != MapTool.EVENTS) {
                         vm.revision // redesenha depois de cada edição
                         val cs = 16 * s
                         val alpha = vm.opacity
@@ -667,7 +681,7 @@ private fun MapCenter(vm: MapsViewModel) {
                     }
                 }
             }
-            if (v != null && vm.collisionMode) {
+            if (v != null && vm.collisionMode && vm.tool != MapTool.EVENTS) {
                 // Lembra que está editando colisão, mesmo com o painel escondido; toque para voltar aos tiles
                 Text(
                     "Colisão ${vm.collision} · Elev. ${vm.elevation}  ✕",
@@ -694,6 +708,22 @@ private fun MapCenter(vm: MapsViewModel) {
                         .clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.primaryContainer)
                         .clickable { vm.stamp = null }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+            val request = vm.awaitingArea
+            if (v != null && request != null) {
+                // Criando/refazendo um prefab: marque a área com a Seleção; toque para cancelar
+                Text(
+                    (if (request.id == null) "Novo prefab" else "Nova área de") + " “${request.name}”: arraste a Seleção sobre o mapa  ✕",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(start = 6.dp, end = 6.dp, top = 28.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .clickable { vm.cancelAreaRequest() }
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 )
             }
@@ -750,7 +780,26 @@ private fun MapCenter(vm: MapsViewModel) {
 // ───────────────────────── Painel direito: metatiles ─────────────────────────
 
 @Composable
-private fun RightPanel(vm: MapsViewModel) {
+private fun RightPanel(vm: MapsViewModel, onClosePanel: () -> Unit) {
+    if (vm.tool == MapTool.EVENTS) EventsPanel() else TilesRightPanel(vm, onClosePanel)
+}
+
+/** Modo Eventos: painel limpo (sem abas de tiles/colisão/prefabs). A edição de eventos vem depois. */
+@Composable
+private fun EventsPanel() {
+    Column(Modifier.fillMaxSize().padding(10.dp)) {
+        Text("Eventos", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        Text(
+            "Modo só de mover: arraste para andar pelo mapa e use a pinça para o zoom. Nada é desenhado aqui. Toque no ícone de novo para voltar.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun TilesRightPanel(vm: MapsViewModel, onClosePanel: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().height(36.dp).horizontalScroll(rememberScrollState())) {
             PanelTab.entries.forEach { t ->
@@ -767,7 +816,7 @@ private fun RightPanel(vm: MapsViewModel) {
             when (vm.tab) {
                 PanelTab.TILES -> MetatilePanel(vm)
                 PanelTab.COLLISION -> CollisionPanel(vm)
-                PanelTab.PREFABS -> Text("Prefabs: em breve.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
+                PanelTab.PREFABS -> PrefabsPanel(vm, onPicked = onClosePanel)
                 PanelTab.DATA -> DataPanel(vm)
             }
         }

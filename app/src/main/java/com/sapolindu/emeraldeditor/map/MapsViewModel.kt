@@ -17,6 +17,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
@@ -28,7 +30,8 @@ class MapChunk(val bx: Int, val by: Int, val wPx: Int, val hPx: Int, val bitmap:
 
 enum class PanelTab(val title: String) { TILES("Tiles"), COLLISION("Colisão"), PREFABS("Prefabs"), DATA("Dados") }
 
-enum class MapTool { MOVE, PENCIL, FILL, PICKER, SELECT }
+/** EVENTS: modo Eventos. Não desenha; no mapa só move/dá zoom (igual à ferramenta Mover). */
+enum class MapTool { MOVE, PENCIL, FILL, PICKER, SELECT, EVENTS }
 
 /**
  * Área de transferência. values: -1 = vazio. Copiada do mapa leva colisão/elevação (fromMap);
@@ -65,6 +68,21 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
 
     private var loadedUri: Uri? = null
     var tool by mutableStateOf(MapTool.MOVE)
+
+    /** base_game_version do projeto aberto (escolhe o ícone de Eventos, como o Porymap). */
+    var gameVersion by mutableStateOf("pokeemerald"); private set
+
+    /** Botão Eventos: entra no modo Eventos (sem desenhar, só mover); tocar de novo volta ao Mover. */
+    fun toggleEvents() {
+        if (tool == MapTool.EVENTS) {
+            tool = MapTool.MOVE
+            return
+        }
+        endStroke()
+        awaitingArea = null
+        stamp = null
+        tool = MapTool.EVENTS
+    }
     /** Muda a cada edição para a tela redesenhar. */
     var revision by mutableIntStateOf(0); private set
     /** Mapas editados (só na memória, ainda não grava no projeto), por caminho do map.bin. */
@@ -339,6 +357,213 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         return bmp.asImageBitmap()
     }
 
+    // ───────────────────────── Prefabs ─────────────────────────
+    // Guardados em prefabs.json (mesmo arquivo e formato do Porymap / editor de PC) e gravados na hora,
+    // como no PC. Só aparecem os que servem aos tilesets do mapa aberto.
+
+    var prefabs by mutableStateOf<List<Prefab>>(emptyList()); private set
+
+    /** Não vazio = o prefabs.json existe mas não deu para ler; nada é gravado nele até corrigir. */
+    var prefabsError by mutableStateOf(""); private set
+
+    /** Esperando o usuário marcar uma área no mapa (ferramenta Seleção) para criar/refazer um prefab. */
+    var awaitingArea by mutableStateOf<AreaRequest?>(null); private set
+
+    /** Diálogo de criar/editar aberto. */
+    var draft by mutableStateOf<PrefabDraft?>(null); private set
+
+    var activePrefab by mutableStateOf<String?>(null); private set
+    private var activeStamp: Stamp? = null
+    private val prefabLock = Mutex()
+
+    private suspend fun loadPrefabs(f: SafFiles) {
+        var list = emptyList<Prefab>()
+        var err = ""
+        try {
+            list = withContext(Dispatchers.IO) { f.readText(cfg.prefabsPath)?.let { PrefabCodec.parse(it) } ?: emptyList() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            err = "Não consegui ler ${cfg.prefabsPath}: ${e.message}. Corrija o arquivo; até lá nada é gravado nele."
+        }
+        prefabs = list
+        prefabsError = err
+    }
+
+    private fun canEditPrefabs(): Boolean {
+        if (prefabsError.isEmpty()) return true
+        toast(prefabsError)
+        return false
+    }
+
+    /** Grava o prefabs.json com a lista de agora (as gravações saem na ordem em que foram pedidas). */
+    private fun persistPrefabs(okMessage: String? = null) {
+        val f = files ?: return
+        val text = PrefabCodec.toJson(prefabs)
+        val path = cfg.prefabsPath
+        viewModelScope.launch {
+            try {
+                prefabLock.withLock {
+                    withContext(Dispatchers.IO) { f.writeBytes(path, text.toByteArray(Charsets.UTF_8)) }
+                }
+                if (okMessage != null) toast(okMessage)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Erro ao gravar $path: ${e.message}")
+            }
+        }
+    }
+
+    fun isActivePrefab(p: Prefab): Boolean = activePrefab == p.id && stamp != null && stamp === activeStamp
+
+    /** Escolhe o prefab como "carimbo": é colado do mesmo jeito que uma seleção copiada do mapa. */
+    fun usePrefab(p: Prefab) {
+        awaitingArea = null
+        val s = Stamp(p.width, p.height, p.cells.copyOf(), true)
+        activeStamp = s
+        activePrefab = p.id
+        stamp = s
+        tool = MapTool.SELECT
+    }
+
+    /** Botão "Novo": já com o nome, falta marcar a área no mapa com a Seleção. */
+    fun startNewPrefab(name: String) {
+        if (!canEditPrefabs()) return
+        awaitingArea = AreaRequest(null, name.trim())
+        stamp = null
+        tool = MapTool.SELECT
+    }
+
+    fun cancelAreaRequest() {
+        awaitingArea = null
+    }
+
+    /**
+     * Fim de uma seleção feita no mapa. Se há um prefab esperando área, abre o diálogo dele;
+     * senão é a cópia normal da ferramenta Seleção.
+     */
+    fun selectArea(x0: Int, y0: Int, x1: Int, y1: Int) {
+        val req = awaitingArea
+        val v = view
+        if (req == null || v == null) {
+            copyFromMap(x0, y0, x1, y1)
+            return
+        }
+        val x = minOf(x0, x1)
+        val y = minOf(y0, y1)
+        val w = abs(x1 - x0) + 1
+        val h = abs(y1 - y0) + 1
+        val cells = IntArray(w * h) { v.blocks[(y + it / w) * v.layout.width + x + it % w] }
+        awaitingArea = null
+        stamp = null
+        draft = PrefabDraft(req.id, req.name, w, h, cells, v.layout.primary, v.layout.secondary)
+    }
+
+    fun editPrefab(p: Prefab) {
+        if (!canEditPrefabs()) return
+        draft = PrefabDraft(p.id, p.name, p.width, p.height, p.cells.copyOf(), p.primary, p.secondary)
+    }
+
+    fun closeDraft() {
+        draft = null
+    }
+
+    /** "Nova área" no diálogo de um prefab existente: marca outra área no mapa e troca o conteúdo. */
+    fun replacePrefabArea(d: PrefabDraft, name: String) {
+        awaitingArea = AreaRequest(d.id, name.trim().ifEmpty { d.name })
+        draft = null
+        stamp = null
+        tool = MapTool.SELECT
+    }
+
+    /** off: posições que o usuário desligou no diálogo. Tira as bordas vazias e grava. */
+    fun savePrefab(d: PrefabDraft, name: String, off: Set<Int>) {
+        val v = view ?: return
+        if (!canEditPrefabs()) return
+        val cells = IntArray(d.cells.size) { if (it in off) -1 else d.cells[it] }
+        val t = PrefabCodec.trim(d.w, d.h, cells)
+        if (t == null) {
+            toast("Deixe pelo menos um bloco no prefab.")
+            return
+        }
+        val (pri, sec) = PrefabCodec.usedTilesets(
+            t.cells, cfg.primaryMetatiles, v.sheet.total,
+            d.primary.ifEmpty { v.layout.primary }, d.secondary.ifEmpty { v.layout.secondary },
+        )
+        val p = Prefab(d.id ?: PrefabCodec.newId(), name.trim(), t.w, t.h, pri, sec, t.cells)
+        val exists = d.id != null && prefabs.any { it.id == d.id }
+        prefabs = if (exists) prefabs.map { if (it.id == d.id) p else it } else prefabs + p
+        if (activePrefab == p.id) {
+            stamp = null
+            activePrefab = null
+        }
+        draft = null
+        persistPrefabs(if (exists) "Prefab “${p.name}” salvo." else "Prefab “${p.name}” criado.")
+    }
+
+    fun duplicatePrefab(id: String) {
+        if (!canEditPrefabs()) return
+        val i = prefabs.indexOfFirst { it.id == id }
+        if (i < 0) return
+        val src = prefabs[i]
+        val copy = src.copy(id = PrefabCodec.newId(), name = src.name + " (cópia)")
+        prefabs = prefabs.take(i + 1) + copy + prefabs.drop(i + 1)
+        draft = null
+        persistPrefabs("Prefab duplicado.")
+    }
+
+    fun deletePrefab(id: String) {
+        if (!canEditPrefabs()) return
+        prefabs = prefabs.filter { it.id != id }
+        if (activePrefab == id) {
+            stamp = null
+            activePrefab = null
+        }
+        draft = null
+        persistPrefabs("Prefab excluído.")
+    }
+
+    /** Acrescenta os prefabs padrão do jogo do projeto (Emerald, FireRed ou Ruby) que ainda não estão na lista. */
+    fun importDefaultPrefabs() {
+        if (!canEditPrefabs()) return
+        val name = when (cfg.version) {
+            "pokefirered" -> "firered"
+            "pokeruby" -> "ruby"
+            else -> "emerald"
+        }
+        viewModelScope.launch {
+            try {
+                val defaults = withContext(Dispatchers.IO) {
+                    PrefabCodec.parse(
+                        getApplication<Application>().assets.open("prefabs/default_$name.json").use { it.readBytes().toString(Charsets.UTF_8) }
+                    )
+                }
+                val have = prefabs.map { PrefabCodec.key(it) }.toSet()
+                val missing = defaults.filter { PrefabCodec.key(it) !in have }
+                if (missing.isEmpty()) {
+                    toast("Os prefabs padrão já estão no projeto.")
+                } else {
+                    prefabs = prefabs + missing
+                    persistPrefabs("${missing.size} prefabs padrão adicionados.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Não deu para importar os padrões: ${e.message}")
+            }
+        }
+    }
+
+    /** Desenho do rascunho com os tilesets do mapa aberto; off = blocos desligados (ficam transparentes). */
+    fun draftImage(v: MapView, d: PrefabDraft, off: Set<Int>): ImageBitmap {
+        val bmp = Bitmap.createBitmap(d.w * 16, d.h * 16, Bitmap.Config.ARGB_8888)
+        d.cells.forEachIndexed { i, value ->
+            if (value >= 0 && i !in off) bmp.setPixels(v.renderer.metatile(value and 0x3FF), 0, 16, i % d.w * 16, i / d.w * 16, 16, 16)
+        }
+        return bmp.asImageBitmap()
+    }
+
     /** Cola a seleção com o canto superior esquerdo em (x,y). Conta como um passo do desfazer. */
     fun paste(x: Int, y: Int) {
         val v = view ?: return
@@ -377,6 +602,12 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         savedBorders.clear()
         saved.clear()
         pending.clear()
+        prefabs = emptyList()
+        prefabsError = ""
+        awaitingArea = null
+        draft = null
+        activePrefab = null
+        activeStamp = null
         refresh()
         view = null
         selected = ""
@@ -397,6 +628,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                     Triple(c, g, l)
                 }
                 cfg = data.first
+                gameVersion = cfg.version
                 layouts = data.third
                 loader = TilesetLoader(f, cfg)
                 groups = data.second
@@ -408,6 +640,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 message = e.message ?: e.javaClass.simpleName
             }
+            loadPrefabs(f)
             busy = false
         }
     }

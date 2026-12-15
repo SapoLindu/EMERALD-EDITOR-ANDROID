@@ -32,11 +32,22 @@ class SafFiles(private val cr: ContentResolver, private val tree: Uri) : Project
         return id
     }
 
+    /** Grava o arquivo; se ainda não existir (ex.: prefabs.json), cria na pasta certa. */
     fun writeBytes(path: String, bytes: ByteArray) {
-        val id = find(path) ?: throw MapLoadException("Não achei $path.")
+        val id = find(path) ?: create(path)
         val out = cr.openOutputStream(D.buildDocumentUriUsingTree(tree, id), "wt")
             ?: throw MapLoadException("Não consegui gravar $path.")
         out.use { it.write(bytes) }
+    }
+
+    private fun create(path: String): String {
+        val parts = path.split('/').filter { it.isNotEmpty() && it != "." }
+        if (parts.isEmpty()) throw MapLoadException("Caminho inválido: $path")
+        val parentId = find(parts.dropLast(1).joinToString("/")) ?: throw MapLoadException("Não achei a pasta de $path.")
+        val uri = D.createDocument(cr, D.buildDocumentUriUsingTree(tree, parentId), "application/json", parts.last())
+            ?: throw MapLoadException("Não consegui criar $path.")
+        synchronized(this) { cache.remove(parentId) }
+        return D.getDocumentId(uri)
     }
 
     override fun readBytes(path: String): ByteArray? {
