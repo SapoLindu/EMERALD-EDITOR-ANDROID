@@ -151,7 +151,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
     private fun headerOf(name: String): MapHeader = headerByMap[name] ?: MapHeaders.parse(mapJson(name))
 
     /** Troca o header do mapa aberto; entra no desfazer e no Salvar. */
-    fun setHeader(h: MapHeader) {
+    fun updateHeader(h: MapHeader) {
         val v = view ?: return
         val before = header ?: return
         if (before == h) return

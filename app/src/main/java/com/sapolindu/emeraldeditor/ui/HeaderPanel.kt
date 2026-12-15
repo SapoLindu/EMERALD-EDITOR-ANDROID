@@ -59,7 +59,7 @@ internal fun HeaderScreen(vm: MapsViewModel) {
                 Group("Música e local") {
                     PickerField("Song", h.song) { picker = "song" }
                     PickerField("Location (MAPSEC)", h.section) { picker = "section" }
-                    CheckRow("Show location name", h.showName) { vm.setHeader(h.copy(showName = it)) }
+                    CheckRow("Show location name", h.showName) { vm.updateHeader(h.copy(showName = it)) }
                 }
             }
             val ambient: @Composable () -> Unit = {
@@ -67,18 +67,18 @@ internal fun HeaderScreen(vm: MapsViewModel) {
                     PickerField("Weather", h.weather) { picker = "weather" }
                     PickerField("Type", h.type) { picker = "type" }
                     PickerField("Battle scene", h.battleScene) { picker = "battle" }
-                    CheckRow("Requires flash", h.requiresFlash) { vm.setHeader(h.copy(requiresFlash = it)) }
+                    CheckRow("Requires flash", h.requiresFlash) { vm.updateHeader(h.copy(requiresFlash = it)) }
                 }
             }
             val rules: @Composable () -> Unit = {
                 if (vm.headerAllowFlags || vm.headerFloor) {
                     Group("Regras do mapa") {
                         if (vm.headerAllowFlags) {
-                            CheckRow("Allow running", h.allowRunning) { vm.setHeader(h.copy(allowRunning = it)) }
-                            CheckRow("Allow biking", h.allowBiking) { vm.setHeader(h.copy(allowBiking = it)) }
-                            CheckRow("Allow escaping", h.allowEscaping) { vm.setHeader(h.copy(allowEscaping = it)) }
+                            CheckRow("Allow running", h.allowRunning) { vm.updateHeader(h.copy(allowRunning = it)) }
+                            CheckRow("Allow biking", h.allowBiking) { vm.updateHeader(h.copy(allowBiking = it)) }
+                            CheckRow("Allow escaping", h.allowEscaping) { vm.updateHeader(h.copy(allowEscaping = it)) }
                         }
-                        if (vm.headerFloor) Stepper("Floor number", h.floor, -128, 127) { vm.setHeader(h.copy(floor = it)) }
+                        if (vm.headerFloor) Stepper("Floor number", h.floor, -128, 127) { vm.updateHeader(h.copy(floor = it)) }
                     }
                 }
             }
@@ -100,11 +100,11 @@ internal fun HeaderScreen(vm: MapsViewModel) {
         }
 
         when (picker) {
-            "song" -> ListPickerDialog("Song", lists?.songs.orEmpty(), h.song, true, { vm.setHeader(h.copy(song = it)); picker = null }) { picker = null }
-            "section" -> ListPickerDialog("Location", lists?.sections.orEmpty(), h.section, true, { vm.setHeader(h.copy(section = it)); picker = null }) { picker = null }
-            "weather" -> ListPickerDialog("Weather", lists?.weather.orEmpty(), h.weather, true, { vm.setHeader(h.copy(weather = it)); picker = null }) { picker = null }
-            "type" -> ListPickerDialog("Type", lists?.types.orEmpty(), h.type, true, { vm.setHeader(h.copy(type = it)); picker = null }) { picker = null }
-            "battle" -> ListPickerDialog("Battle scene", lists?.battleScenes.orEmpty(), h.battleScene, true, { vm.setHeader(h.copy(battleScene = it)); picker = null }) { picker = null }
+            "song" -> ListPickerDialog("Song", lists?.songs.orEmpty(), h.song, true, { vm.updateHeader(h.copy(song = it)); picker = null }) { picker = null }
+            "section" -> ListPickerDialog("Location", lists?.sections.orEmpty(), h.section, true, { vm.updateHeader(h.copy(section = it)); picker = null }) { picker = null }
+            "weather" -> ListPickerDialog("Weather", lists?.weather.orEmpty(), h.weather, true, { vm.updateHeader(h.copy(weather = it)); picker = null }) { picker = null }
+            "type" -> ListPickerDialog("Type", lists?.types.orEmpty(), h.type, true, { vm.updateHeader(h.copy(type = it)); picker = null }) { picker = null }
+            "battle" -> ListPickerDialog("Battle scene", lists?.battleScenes.orEmpty(), h.battleScene, true, { vm.updateHeader(h.copy(battleScene = it)); picker = null }) { picker = null }
         }
     }
 }
