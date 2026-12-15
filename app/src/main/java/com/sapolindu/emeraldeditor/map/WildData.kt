@@ -12,9 +12,15 @@ data class WildInfo(val rate: Int, val mons: List<WildMon>, val extra: Map<Strin
 data class WildGroup(val label: String, val tables: Map<String, WildInfo>, val extra: Map<String, Any?> = emptyMap())
 
 /** Um tipo de encontro do cabeçalho "fields": nome, chance de cada slot e subgrupos (ex.: old_rod, good_rod). */
-class WildField(val name: String, val rates: List<Int>, val groups: Map<String, List<Int>>)
+data class WildField(
+    val name: String,
+    val rates: List<Int>,
+    val groups: Map<String, List<Int>>,
+    /** Outras chaves do objeto do tipo no JSON (voltam ao salvar, como o customData do Porymap). */
+    val extra: Map<String, Any?> = emptyMap(),
+)
 
-class WildDoc(
+data class WildDoc(
     val fields: List<WildField>,
     /** constante do mapa (MAP_ROUTE101) -> grupos, como estão no arquivo. */
     val byMap: Map<String, List<WildGroup>>,
@@ -66,6 +72,7 @@ object WildData {
             fo["type"] as? String ?: "",
             arr(fo["encounter_rates"]).map { int(it) },
             obj(fo["groups"]).mapValues { (_, v) -> arr(v).map { int(it) } },
+            fo.filterKeys { it != "type" && it != "encounter_rates" && it != "groups" },
         )
     }
 
@@ -182,6 +189,95 @@ object WildData {
     /** Nome do subgrupo (old_rod, good_rod...) de cada slot; vazio se o tipo não tem subgrupos. */
     fun groupName(f: WildField, slot: Int): String = f.groups.entries.firstOrNull { slot in it.value }?.key.orEmpty()
 
+    // ------------------------------------------------------------------ tipos (Configure JSON)
+
+    /**
+     * Ajusta as tabelas de [list] aos tipos de [d]: tira a tabela de tipo que não existe mais e corta ou completa
+     * os slots ao tamanho do tipo (Porymap: updateEncounterFields). Devolve a mesma lista se nada mudou.
+     */
+    fun conform(list: List<WildGroup>, d: WildDoc): List<WildGroup> {
+        val lv = 5.coerceIn(d.minLevel, d.maxLevel)
+        val sizes = d.fields.associate { it.name to it.rates.size }
+        var changed = false
+        val out = list.map { g ->
+            val keep = LinkedHashMap<String, WildInfo>()
+            var gc = false
+            for ((k, info) in g.tables) {
+                val n = sizes[k]
+                if (n == null) { gc = true; continue }
+                if (info.mons.size == n) { keep[k] = info; continue }
+                gc = true
+                val mons = if (info.mons.size > n) info.mons.take(n)
+                else info.mons + List(n - info.mons.size) { WildMon(lv, lv, EMPTY_SPECIES) }
+                keep[k] = info.copy(mons = mons)
+            }
+            if (gc) { changed = true; g.copy(tables = keep) } else g
+        }
+        return if (changed) out else list
+    }
+
+    /** Documento com os tipos novos e todos os mapas já ajustados a eles. */
+    fun withFields(d: WildDoc, fields: List<WildField>): WildDoc {
+        val nd = d.copy(fields = fields)
+        val dr = HashMap(d.defaultRate)
+        for (f in fields) if (f.name !in dr) dr[f.name] = 1
+        return nd.copy(byMap = d.byMap.mapValues { (_, l) -> conform(l, nd) }, defaultRate = dr)
+    }
+
+    /** Soma dos valores de [rates] do tipo (ou de cada subgrupo): o que o Configure JSON mostra embaixo. */
+    fun totals(f: WildField): List<Pair<String, Int>> =
+        if (f.groups.isEmpty()) listOf("" to f.rates.sum())
+        else f.groups.map { (g, slots) -> g to slots.sumOf { f.rates.getOrElse(it) { 0 } } }
+
+    // ------------------------------------------------------------------ sumário e busca
+
+    /** Quanto cada espécie ocupa de um subgrupo: chance total e chance por nível (somando os slots repetidos). */
+    class SpeciesStat(val species: String, val chance: Double, val levels: Map<Int, Double>)
+
+    /** Chance de cada espécie e de cada nível em [info]; [group] "" = tipo sem subgrupos. Chaves em ordem de aparição. */
+    fun stats(f: WildField, info: WildInfo): Map<String, Map<String, SpeciesStat>> {
+        val pct = percents(f)
+        val out = LinkedHashMap<String, LinkedHashMap<String, SpeciesStat>>()
+        val groupNames = if (f.groups.isEmpty()) listOf("") else f.groups.keys.toList()
+        for (g in groupNames) out[g] = LinkedHashMap()
+        for ((i, m) in info.mons.withIndex()) {
+            val g = groupName(f, i)
+            val bucket = out[g] ?: continue
+            val c = pct.getOrElse(i) { 0.0 }
+            val lv = HashMap<Int, Double>(bucket[m.species]?.levels ?: emptyMap())
+            if (m.min <= m.max) {
+                val n = m.max - m.min + 1
+                for (l in m.min..m.max) lv[l] = (lv[l] ?: 0.0) + c / n
+            }
+            bucket[m.species] = SpeciesStat(m.species, (bucket[m.species]?.chance ?: 0.0) + c, lv)
+        }
+        return out
+    }
+
+    /** Um resultado da busca por espécie: onde ela aparece. */
+    class SearchHit(
+        val map: String, val group: String, val field: String,
+        val slots: List<Int>, val chance: Double, val minLevel: Int, val maxLevel: Int,
+    )
+
+    /** Todas as ocorrências de [species] nos grupos [all] (mapa -> grupos), uma linha por tabela em que ela aparece. */
+    fun search(all: List<Pair<String, List<WildGroup>>>, d: WildDoc, species: String): List<SearchHit> {
+        val out = ArrayList<SearchHit>()
+        val pcts = d.fields.associate { it.name to percents(it) }
+        for ((map, groups) in all) for (g in groups) for (f in d.fields) {
+            val info = g.tables[f.name] ?: continue
+            val idx = info.mons.indices.filter { info.mons[it].species == species }
+            if (idx.isEmpty()) continue
+            val p = pcts[f.name].orEmpty()
+            out += SearchHit(
+                map, g.label, f.name, idx,
+                idx.sumOf { p.getOrElse(it) { 0.0 } },
+                idx.minOf { info.mons[it].min }, idx.maxOf { info.mons[it].max },
+            )
+        }
+        return out
+    }
+
     // ------------------------------------------------------------------ gravação
 
     private fun entry(map: String, g: WildGroup, d: List<String>): Map<String, Any?> {
@@ -212,16 +308,54 @@ object WildData {
         return t
     }
 
+    private fun fieldJson(f: WildField): Map<String, Any?> {
+        val o = LinkedHashMap<String, Any?>()
+        o["type"] = f.name
+        o["encounter_rates"] = f.rates
+        if (f.groups.isNotEmpty()) o["groups"] = LinkedHashMap(f.groups.mapValues { (_, v) -> v.sorted() })
+        o.putAll(f.extra)
+        return o
+    }
+
+    /** Entrada do arquivo que não foi editada, mas precisa acompanhar os tipos novos (tipo apagado, slots a mais/menos). */
+    private fun conformEntry(e: Any?, oldNames: Set<String>, sizes: Map<String, Int>, lv: Int): Any? {
+        val eo = obj(e)
+        val out = LinkedHashMap<String, Any?>()
+        for ((k, v) in eo) {
+            if (k in oldNames && k !in sizes) continue // tipo apagado
+            val n = sizes[k]
+            if (n != null && v is Map<*, *>) {
+                val t = obj(v)
+                val mons = arr(t["mons"])
+                if (mons.size != n) {
+                    val nm = if (mons.size > n) mons.take(n)
+                    else mons + List(n - mons.size) { linkedMapOf<String, Any?>("min_level" to lv, "max_level" to lv, "species" to EMPTY_SPECIES) }
+                    out[k] = LinkedHashMap(t).also { it["mons"] = nm }
+                    continue
+                }
+            }
+            out[k] = v
+        }
+        return out
+    }
+
     /**
      * Devolve o texto novo do wild_encounters.json com os grupos de cada mapa em [edits] (constante MAP_... -> grupos)
      * no lugar dos antigos. O resto do arquivo (outros mapas, grupos que não são "for_maps", campos extras) fica como está.
      * Grupos antigos de um mapa são trocados na posição do primeiro; mapa sem grupo antes entra no fim da lista.
+     * Com [newFields] (Configure JSON) grava também a lista "fields" e ajusta os mapas não editados aos tipos novos.
      */
-    fun apply(text: String, edits: Map<String, List<WildGroup>>): String {
+    fun apply(text: String, edits: Map<String, List<WildGroup>>, newFields: List<WildField>? = null, lv: Int = 5): String {
         val r = root(text)
         val (gi, g) = mapsGroup(r)
-        val names = fieldsOf(g).map { it.name }
+        val oldFields = fieldsOf(g)
+        val names = (newFields ?: oldFields).map { it.name }
         var encs: List<Any?> = arr(g["encounters"])
+        if (newFields != null) {
+            val oldNames = oldFields.map { it.name }.toSet()
+            val sizes = newFields.associate { it.name to it.rates.size }
+            encs = encs.map { conformEntry(it, oldNames, sizes, lv) }
+        }
         for ((map, list) in edits) {
             val out = ArrayList<Any?>()
             var placed = false
@@ -235,6 +369,7 @@ object WildData {
         }
         val newG = LinkedHashMap(g)
         newG["encounters"] = encs
+        if (newFields != null) newG["fields"] = newFields.map { fieldJson(it) }
         val groups = ArrayList(arr(r["wild_encounter_groups"]))
         groups[gi] = newG
         val newRoot = LinkedHashMap(r)

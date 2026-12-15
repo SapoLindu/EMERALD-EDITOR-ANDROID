@@ -40,6 +40,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -107,6 +108,20 @@ private fun WildsBody(vm: MapsViewModel, doc: WildDoc) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var dialog by remember { mutableStateOf<String?>(null) } // "group", "new", "del", "species:i", "min:i", "max:i", "rate"
 
+    // vindo da busca por espécie: vai para o grupo e o tipo do resultado assim que o mapa carregar
+    val focus = vm.wildFocus
+    LaunchedEffect(focus, groups.map { it.label }) {
+        if (focus != null) {
+            val gIdx = groups.indexOfFirst { it.label == focus.first }
+            if (gIdx >= 0) {
+                groupSel = gIdx
+                val fIdx = doc.fields.indexOfFirst { it.name == focus.second }
+                if (fIdx >= 0) tab = fIdx
+                vm.wildFocus = null
+            }
+        }
+    }
+
     val gi = groupSel.coerceIn(0, maxOf(0, groups.size - 1))
     val g = groups.getOrNull(gi)
     val fi = tab.coerceIn(0, maxOf(0, doc.fields.size - 1))
@@ -131,6 +146,11 @@ private fun WildsBody(vm: MapsViewModel, doc: WildDoc) {
             } else {
                 Text("Este mapa não tem encontros selvagens.", style = MaterialTheme.typography.bodyMedium)
                 OutlinedButton(onClick = { dialog = "new" }) { Text("+ Criar grupo") }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { dialog = "summary" }, enabled = info != null, modifier = Modifier.weight(1f)) { Text("Sumário", maxLines = 1) }
+                OutlinedButton(onClick = { dialog = "search" }, modifier = Modifier.weight(1f)) { Text("Buscar", maxLines = 1) }
+                OutlinedButton(onClick = { dialog = "config" }, modifier = Modifier.weight(1f)) { Text("JSON", maxLines = 1) }
             }
         }
         if (g != null && f != null) {
@@ -194,6 +214,14 @@ private fun WildsBody(vm: MapsViewModel, doc: WildDoc) {
             }
             "rate" -> if (info != null) WildNumDialog("Encounter Rate", info.rate, 0, doc.maxRate,
                 { v -> setTable(info.copy(rate = v)); close() }) { close() }
+            "summary" -> if (info != null && f != null) WildSummaryDialog(vm, f, info, "${g?.label.orEmpty()} · ${f.name}") { close() }
+            "search" -> WildSearchDialog(vm, doc,
+                { hit ->
+                    close()
+                    vm.wildFocus = hit.group to hit.field
+                    if (hit.map != vm.selected) vm.open(hit.map)
+                }) { close() }
+            "config" -> WildConfigDialog(doc, { nf -> vm.updateWildFields(nf); close() }) { close() }
             "new" -> WildNewGroupDialog(vm, doc, g,
                 { n -> vm.updateWilds(groups + n); groupSel = groups.size; close() }) { close() }
             "del" -> if (g != null) AlertDialog(
@@ -243,7 +271,7 @@ private fun WildTable(vm: MapsViewModel, f: WildField, info: WildInfo, onCell: (
 }
 
 @Composable
-private fun WildTextCell(w: Dp, text: String, bold: Boolean = false) {
+internal fun WildTextCell(w: Dp, text: String, bold: Boolean = false) {
     Text(
         text,
         modifier = Modifier.width(w).padding(horizontal = 6.dp, vertical = 10.dp),
@@ -353,7 +381,7 @@ private fun WildNewGroupDialog(vm: MapsViewModel, doc: WildDoc, cur: WildGroup?,
 }
 
 @Composable
-private fun WildIcon(vm: MapsViewModel, species: String, size: androidx.compose.ui.unit.Dp) {
+internal fun WildIcon(vm: MapsViewModel, species: String, size: androidx.compose.ui.unit.Dp) {
     val image by produceState<ImageBitmap?>(null, species) { value = vm.wildIcon(species) }
     Box(Modifier.size(size)) {
         image?.let { Image(it, species, Modifier.fillMaxSize(), filterQuality = FilterQuality.None) }
@@ -361,7 +389,7 @@ private fun WildIcon(vm: MapsViewModel, species: String, size: androidx.compose.
 }
 
 /** SPECIES_MR_MIME_GALARIAN -> "Mr Mime Galarian". */
-private fun wildPretty(species: String): String =
+internal fun wildPretty(species: String): String =
     species.removePrefix("SPECIES_").lowercase().split('_').filter { it.isNotEmpty() }
         .joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }.ifEmpty { "(nenhum)" }
 
@@ -390,7 +418,7 @@ private fun WildSpeciesCell(vm: MapsViewModel, w: Dp, species: String, onClick: 
  * A busca acha pelo nome ou pela constante (ex.: "mime", "SPECIES_MR"); se não achar, dá para usar o texto digitado.
  */
 @Composable
-private fun WildSpeciesPicker(vm: MapsViewModel, title: String, options: List<String>, current: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+internal fun WildSpeciesPicker(vm: MapsViewModel, title: String, options: List<String>, current: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
     var q by remember { mutableStateOf("") }
     val shown = remember(q, options) {
         val n = q.trim().uppercase().replace(' ', '_')

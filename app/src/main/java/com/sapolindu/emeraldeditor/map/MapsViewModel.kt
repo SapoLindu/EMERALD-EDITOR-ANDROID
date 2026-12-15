@@ -230,8 +230,47 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
     /** Grupos do mapa aberto, já com as edições ainda não salvas. */
     fun wildGroups(): List<WildGroup> {
         val v = view ?: return emptyList()
-        wildByMap[v.name]?.let { return it }
-        return wildDoc?.byMap?.get(mapConsts[v.name].orEmpty()).orEmpty()
+        val l = wildByMap[v.name] ?: wildDoc?.byMap?.get(mapConsts[v.name].orEmpty()).orEmpty()
+        return cfWild(l)
+    }
+
+    /** Ajusta [l] aos tipos atuais (depois do Configure JSON, ou ao desfazer uma edição antiga). */
+    private fun cfWild(l: List<WildGroup>): List<WildGroup> = wildDoc?.let { WildData.conform(l, it) } ?: l
+
+    /** Grupo + tipo a mostrar quando a tela de Wilds abrir o mapa (vem da busca por espécie); a tela limpa depois de usar. */
+    var wildFocus by mutableStateOf<Pair<String, String>?>(null)
+
+    /** Há mudança nos tipos (Configure JSON) ainda não salva. */
+    private var wildFieldsDirty = false
+
+    /** Todos os mapas com wilds (nome do mapa -> grupos), já com as edições ainda não salvas: base da busca por espécie. */
+    fun wildAllGroups(): List<Pair<String, List<WildGroup>>> {
+        val d = wildDoc ?: return emptyList()
+        val out = ArrayList<Pair<String, List<WildGroup>>>()
+        val done = HashSet<String>()
+        for ((c, l) in d.byMap) {
+            val name = mapNameOf(c) ?: c
+            if (!done.add(name)) continue
+            out += name to WildData.conform(wildByMap[name] ?: l, d)
+        }
+        for ((m, l) in wildByMap) if (done.add(m)) out += m to WildData.conform(l, d)
+        return out.filter { it.second.isNotEmpty() }
+    }
+
+    /**
+     * Configure JSON: troca a lista de tipos de encontro (afeta todos os mapas: tipo apagado perde as tabelas, tipo com
+     * mais/menos slots ganha/perde slots em todo mapa). Vai no Salvar; não entra no Desfazer (só se aplica ao confirmar).
+     */
+    fun updateWildFields(fields: List<WildField>) {
+        val d = wildDoc ?: return
+        if (fields == d.fields) return
+        endStroke()
+        val nd = WildData.withFields(d, fields)
+        wildDoc = nd
+        for ((m, l) in wildByMap.toList()) wildByMap[m] = WildData.conform(l, nd)
+        wildFieldsDirty = true
+        wildRev++
+        refresh()
     }
 
     /** O label já existe em outro mapa (ou neste)? O Porymap exige identificador único. */
@@ -882,7 +921,8 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
             savedEvents.any { (map, old) -> eventsByMap[map] != old } ||
             savedHeaders.any { (map, old) -> headerByMap[map] != old } ||
             savedConns.any { (map, old) -> connsByMap[map] != old } ||
-            savedWild.any { (map, old) -> wildByMap[map] != old }
+            savedWild.any { (map, old) -> wildByMap[map] != old } ||
+            wildFieldsDirty
     }
 
     private fun track(path: String, i: Int, before: Int) {
@@ -992,7 +1032,9 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         val heads = savedHeaders.keys.mapNotNull { m -> headerByMap[m]?.takeIf { it != savedHeaders[m] }?.let { m to it } }
         val headBefore = heads.associate { (m, _) -> m to savedHeaders[m]!! }
         val cons = savedConns.keys.mapNotNull { m -> connsByMap[m]?.takeIf { it != savedConns[m] }?.let { m to it } }
-        val wilds = savedWild.keys.mapNotNull { m -> wildByMap[m]?.takeIf { it != savedWild[m] }?.let { m to it } }
+        val wilds = savedWild.keys.mapNotNull { m -> wildByMap[m]?.let { cfWild(it) }?.takeIf { it != savedWild[m] }?.let { m to it } }
+        val wildFields = if (wildFieldsDirty) wildDoc?.fields else null
+        val wildLv = wildDoc?.let { 5.coerceIn(it.minLevel, it.maxLevel) } ?: 5
         val wildConsts = wilds.associate { (m, _) -> m to mapConsts[m].orEmpty() }
         val healBase = healAll
         val healText0 = healText
@@ -1025,14 +1067,14 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                         val p = "data/maps/$m/map.json"
                         f.writeBytes(p, MapConns.write(String(read(p)), list).toByteArray())
                     }
-                    if (wilds.isNotEmpty()) {
+                    if (wilds.isNotEmpty() || wildFields != null) {
                         val edits = LinkedHashMap<String, List<WildGroup>>()
                         for ((m, list) in wilds) {
                             val c = wildConsts[m].orEmpty()
                             if (c.isEmpty()) throw MapLoadException("Não sei a constante (MAP_...) de $m para gravar os wilds.")
                             edits[c] = list
                         }
-                        f.writeBytes(WildData.PATH, WildData.apply(String(read(WildData.PATH)), edits).toByteArray())
+                        f.writeBytes(WildData.PATH, WildData.apply(String(read(WildData.PATH)), edits, wildFields, wildLv).toByteArray())
                     }
                     val healEdits = LinkedHashMap<String, List<GEvent>>()
                     for ((m, list) in evs) {
@@ -1066,6 +1108,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                 savedHeaders.putAll(heads)
                 savedConns.putAll(cons)
                 savedWild.putAll(wilds)
+                if (wildFields != null) wildFieldsDirty = false
                 newHeal?.let {
                     healAll = it
                     healText = newHealText
@@ -1384,6 +1427,8 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         wildTried = false
         wildByMap.clear()
         savedWild.clear()
+        wildFieldsDirty = false
+        wildFocus = null
         wildRev++
         conns = emptyList()
         connSel = -1
