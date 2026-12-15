@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.unit.Dp
 import com.sapolindu.emeraldeditor.R
+import com.sapolindu.emeraldeditor.map.EvType
 import com.sapolindu.emeraldeditor.map.MapTool
 import androidx.compose.foundation.layout.safeDrawingPadding
 import com.sapolindu.emeraldeditor.map.ConnStrip
@@ -459,6 +460,8 @@ private fun MapCenter(vm: MapsViewModel) {
     val ghost = remember(v, stamp) { if (v != null && stamp != null) vm.stampImage(v, stamp) else null }
 
     val icons = ImageBitmap.imageResource(R.drawable.collisions)
+    // Ícones de eventos: a mesma folha do editor de PC (Object, Warp, Trigger, BG, Heal), 16x16 cada
+    val entIcons = ImageBitmap.imageResource(R.drawable.entities_16x16)
     val edge = remember(v, vm.revision) { v?.let { vm.borderImage(it) } }
 
     fun stripAt(p: Offset): ConnStrip? {
@@ -723,16 +726,41 @@ private fun MapCenter(vm: MapsViewModel) {
                                     filterQuality = FilterQuality.None,
                                 )
                             } else {
-                                // sem sprite (clone, Pokémon sem overworld.png...): quadrado verde no bloco
-                                drawRect(Color(0xAA00C853), Offset(offset.x + o.x * bs, offset.y + o.y * bs), Size(bs, bs))
+                                // sem sprite (clone, Pokémon sem overworld.png...): ícone de Object do PC
+                                drawImage(
+                                    image = entIcons,
+                                    srcOffset = IntOffset(0, 0),
+                                    srcSize = IntSize(16, 16),
+                                    dstOffset = IntOffset((offset.x + o.x * bs).roundToInt(), (offset.y + o.y * bs).roundToInt()),
+                                    dstSize = IntSize(max(1, bs.roundToInt()), max(1, bs.roundToInt())),
+                                    filterQuality = FilterQuality.None,
+                                )
                             }
                         }
-                        // Outros eventos: um quadrado colorido por tipo (cores na lista do painel)
+                        // Outros eventos: mesmo ícone do editor de PC (coluna da folha = grupo do evento)
                         vm.events.forEach { ev ->
+                            val col = when (ev.type) {
+                                EvType.WARP -> 1
+                                EvType.TRIGGER, EvType.WEATHER -> 2
+                                EvType.SIGN, EvType.HIDDEN, EvType.SECRET -> 3
+                                EvType.HEAL -> 4
+                                EvType.OTHER -> -1
+                            }
                             val tl = Offset(offset.x + ev.x * bs, offset.y + ev.y * bs)
-                            val c = evColor(ev.type)
-                            drawRect(c.copy(alpha = 0.55f), tl, Size(bs, bs))
-                            drawRect(c, tl, Size(bs, bs), style = Stroke(width = 2f))
+                            if (col >= 0) {
+                                drawImage(
+                                    image = entIcons,
+                                    srcOffset = IntOffset(col * 16, 0),
+                                    srcSize = IntSize(16, 16),
+                                    dstOffset = IntOffset(tl.x.roundToInt(), tl.y.roundToInt()),
+                                    dstSize = IntSize(max(1, bs.roundToInt()), max(1, bs.roundToInt())),
+                                    filterQuality = FilterQuality.None,
+                                )
+                            } else {
+                                val c = evColor(ev.type)
+                                drawRect(c.copy(alpha = 0.55f), tl, Size(bs, bs))
+                                drawRect(c, tl, Size(bs, bs), style = Stroke(width = 2f))
+                            }
                         }
                         vm.objects.getOrNull(vm.selectedObj)?.let { box(it.x, it.y, 1, 1, Color.White) }
                         vm.events.getOrNull(vm.selectedEv)?.let { box(it.x, it.y, 1, 1, Color.White) }

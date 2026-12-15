@@ -12,6 +12,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.runtime.LaunchedEffect
+import com.sapolindu.emeraldeditor.map.EvType
+import com.sapolindu.emeraldeditor.map.GEvent
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,6 +67,8 @@ private const val SPECIES_PREFIX = "OBJ_EVENT_GFX_SPECIES("
 private fun spriteLabel(id: String): String =
     if (id.startsWith(SPECIES_PREFIX)) id.removePrefix(SPECIES_PREFIX).removeSuffix(")") else id.removePrefix("OBJ_EVENT_GFX_")
 
+private fun tabOf(e: GEvent): String = if (e.type == EvType.OTHER) "Outros" else e.type.title
+
 @Composable
 internal fun EventsPanel(vm: MapsViewModel) {
     val cat = vm.catalog
@@ -71,40 +79,77 @@ internal fun EventsPanel(vm: MapsViewModel) {
     var spritePicker by remember { mutableStateOf<Int?>(null) } // 0 = objetos, 1 = Pokémon
     var picker by remember { mutableStateOf<String?>(null) }
 
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("object id", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                Text(
-                    "${objs.size}" + (cat?.let { " / ${it.maxObjects}" } ?: "") + " objetos",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+    // Abas: só os tipos que o mapa tem ("Object" inclui os Clone Object). Cada aba mostra um evento por vez.
+    val evs = vm.events
+    val tabs = buildList {
+        if (objs.isNotEmpty()) add("Object")
+        for (t in EvType.values()) if (t != EvType.OTHER && evs.any { it.type == t }) add(t.title)
+        if (evs.any { it.type == EvType.OTHER }) add("Outros")
+    }
+    val selTab: String? = when {
+        sel >= 0 -> "Object"
+        vm.selectedEv >= 0 -> evs.getOrNull(vm.selectedEv)?.let { tabOf(it) }
+        else -> null
+    }
+    var picked by remember { mutableStateOf("Object") }
+    val cur: String? = listOf(selTab, picked).firstOrNull { it != null && it in tabs } ?: tabs.firstOrNull()
+    val idxs: List<Int> = when (cur) {
+        null -> emptyList()
+        "Object" -> objs.indices.toList()
+        else -> evs.indices.filter { tabOf(evs[it]) == cur }
+    }
+    val pos = if (cur == "Object") sel else idxs.indexOf(vm.selectedEv)
+    fun go(p: Int) {
+        val i = idxs.getOrNull(p) ?: return
+        if (cur == "Object") vm.selectObject(i) else vm.selectEvent(i)
+    }
+    // Ao abrir um mapa (ou entrar no modo), começa mostrando o id 1 da primeira aba
+    LaunchedEffect(vm.view?.name, cur) {
+        if (cur != null && vm.selectedObj < 0 && vm.selectedEv < 0) go(0)
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        if (tabs.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth().height(36.dp).horizontalScroll(rememberScrollState())) {
+                tabs.forEach { t ->
+                    Box(
+                        Modifier.fillMaxHeight()
+                            .background(if (cur == t) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+                            .clickable {
+                                picked = t
+                                if (t == "Object") vm.selectObject(0) else vm.selectEvent(evs.indexOfFirst { tabOf(it) == t })
+                            }
+                            .padding(horizontal = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { Text(t, style = MaterialTheme.typography.labelLarge) }
+                }
             }
-            StepBtn("◀", objs.isNotEmpty()) { vm.selectObject(if (sel <= 0) objs.size - 1 else sel - 1) }
-            Text(
-                if (sel >= 0) "${sel + 1}" else "–",
-                modifier = Modifier.widthIn(min = 32.dp),
-                textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.titleMedium,
+        }
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+        if (cur != null) {
+            IdNav(
+                label = if (cur == "Object") "object id" else "$cur id",
+                count = idxs.size,
+                pos = pos,
+                base = if (cur == EvType.WARP.title) 0 else 1,
+                note = if (cur == "Object") "${objs.size}" + (cat?.let { " / ${it.maxObjects}" } ?: "") + " objetos"
+                else "${idxs.size} neste mapa" + if (cur == EvType.WARP.title) " · id = dest_warp_id" else "",
+                onGo = { p -> go(p) },
             )
-            StepBtn("▶", objs.isNotEmpty()) { vm.selectObject(if (sel >= objs.size - 1) 0 else sel + 1) }
         }
 
         if (cat == null) {
             Hint("Carregando os dados do projeto (sprites, movimentos, flags)…")
+        } else if (cur == null) {
+            Hint("Este mapa não tem eventos. Use o botão + da barra de cima para criar.")
+        } else if (cur != "Object") {
+            if (evs.getOrNull(vm.selectedEv) != null) EventEditor(vm)
+            else Hint("Digite o id, use ▲ ▼ ou toque num evento no mapa. Para mover: selecione e arraste. Toque duplo num Warp abre o mapa de destino.")
         } else if (e == null) {
-            if (vm.events.getOrNull(vm.selectedEv) != null) {
-                EventEditor(vm)
-            } else {
-                Hint(
-                    if (objs.isEmpty() && vm.events.isEmpty()) "Este mapa não tem eventos. Use o botão + da barra de cima para criar."
-                    else "Toque num evento no mapa (ou na lista abaixo) para editar. Para mover: selecione e arraste. Toque duplo num Warp abre o mapa de destino.",
-                )
-            }
+            Hint("Digite o id, use ▲ ▼ ou toque num objeto no mapa. Para mover: selecione e arraste.")
         } else if (e.isClone) {
             CloneEditor(vm, sel, e)
         } else if (!e.editable) {
@@ -143,7 +188,7 @@ internal fun EventsPanel(vm: MapsViewModel) {
             TextBox("Sight Radius / Berry Tree ID", e.sight, "0") { t -> vm.updateObject(sel, "sight") { it.copy(sight = t) } }
             OutlinedButton(onClick = { vm.deleteObject(sel) }, modifier = Modifier.fillMaxWidth()) { Text("Remover objeto") }
         }
-        EventTable(vm)
+        }
     }
 
     if (cat != null && e != null && e.editable) {

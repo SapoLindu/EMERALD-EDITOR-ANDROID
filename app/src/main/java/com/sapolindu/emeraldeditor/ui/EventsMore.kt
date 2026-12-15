@@ -16,7 +16,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -57,47 +63,46 @@ internal fun evColor(t: EvType): Color = when (t) {
     EvType.OTHER -> Color(0xFF9E9E9E)
 }
 
-private fun short(s: String, prefix: String): String = s.removePrefix(prefix).ifEmpty { "—" }
-
-private fun evSummary(e: GEvent): String = when (e.type) {
-    EvType.WARP -> "→ " + short(e.get("dest_map"), "MAP_") + " #" + e.get("dest_warp_id")
-    EvType.TRIGGER -> e.get("script")
-    EvType.WEATHER -> short(e.get("weather"), "COORD_EVENT_WEATHER_")
-    EvType.SIGN -> e.get("script")
-    EvType.HIDDEN -> short(e.get("item"), "ITEM_")
-    EvType.SECRET -> short(e.get("secret_base_id"), "SECRET_BASE_")
-    EvType.HEAL -> short(e.get("id"), "HEAL_LOCATION_")
-    EvType.OTHER -> "tipo ${e.raw?.get("type") ?: "?"}"
-}
-
-/** Lista dos eventos do mapa, agrupada por tipo. Tocar numa linha seleciona o evento. */
+/** Navegador de id: ▼ desce, ▲ sobe (dá a volta), e tocar no número abre a digitação do id. */
 @Composable
-internal fun EventTable(vm: MapsViewModel) {
-    val list = vm.events
-    if (list.isEmpty()) return
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-        Text("Eventos do mapa", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
-        list.forEachIndexed { i, e ->
-            if (i == 0 || list[i - 1].type != e.type) {
-                Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(10.dp).clip(CircleShape).background(evColor(e.type)))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (e.type == EvType.OTHER) "Outros (preservados)" else e.type.title, style = MaterialTheme.typography.labelMedium)
-                }
-            }
-            val sel = vm.selectedEv == i
-            Text(
-                "${vm.eventNumber(i)}  (${e.x}, ${e.y})  ${evSummary(e)}",
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(if (sel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                    .clickable { vm.selectEvent(i) }
-                    .padding(horizontal = 6.dp, vertical = 7.dp),
-            )
+internal fun IdNav(label: String, count: Int, pos: Int, base: Int, note: String, onGo: (Int) -> Unit) {
+    var typing by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            Text(note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        StepBtn("▼", count > 0) { onGo(if (pos <= 0) count - 1 else pos - 1) }
+        Text(
+            if (pos >= 0) (pos + base).toString() else "–",
+            modifier = Modifier.widthIn(min = 44.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                .clickable(enabled = count > 0) { typing = true }
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.titleMedium,
+        )
+        StepBtn("▲", count > 0) { onGo(if (pos >= count - 1) 0 else pos + 1) }
+    }
+    if (typing) {
+        var text by remember { mutableStateOf(if (pos >= 0) (pos + base).toString() else "") }
+        AlertDialog(
+            onDismissRequest = { typing = false },
+            title = { Text("Ir para o id (${base} a ${base + count - 1})") },
+            text = {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { t -> text = t.filter { it.isDigit() }.take(5) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { text.toIntOrNull()?.let { onGo((it - base).coerceIn(0, count - 1)) }; typing = false }) { Text("Ir") }
+            },
+            dismissButton = { TextButton(onClick = { typing = false }) { Text("Cancelar") } },
+        )
     }
 }
 
@@ -113,11 +118,6 @@ internal fun EventEditor(vm: MapsViewModel) {
     fun set(key: String, v: String) = vm.updateEvent(i, key) { it.set(key, v) }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(12.dp).clip(CircleShape).background(evColor(e.type)))
-            Spacer(Modifier.width(6.dp))
-            Text("${e.type.title} ${vm.eventNumber(i)}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-        }
         if (!e.editable) {
             Hint("Este evento (${e.raw?.get("type") ?: "tipo desconhecido"}) ainda não é editável aqui. Ele é preservado ao salvar. Posição: x ${e.x}, y ${e.y}.")
         } else {
