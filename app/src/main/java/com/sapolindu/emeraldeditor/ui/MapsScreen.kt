@@ -119,6 +119,7 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
     // -1 = ainda não mexeu: usa o padrão (telas largas mostram os dois painéis; celular em pé, só o mapa)
     var leftState by rememberSaveable { mutableFloatStateOf(-1f) }
     var rightState by rememberSaveable { mutableFloatStateOf(-1f) }
+    var showNewEvent by remember { mutableStateOf(false) }
     val wide = LocalConfiguration.current.screenWidthDp >= 600
     val defLeft = if (wide) 180f else 0f
     val defRight = if (wide) 220f else 0f
@@ -131,7 +132,7 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
             ActionButton(R.drawable.ic_redo, "Refazer", vm.canRedo) { vm.redo() }
             ActionButton(R.drawable.ic_save, "Salvar", vm.unsaved) { vm.save() }
             BarButton("Mapas") { leftState = if (curLeft() > 0f) 0f else 190f }
-            BarButton("Tiles") { rightState = if (curRight() > 0f) 0f else 230f }
+            BarButton(if (vm.tool == MapTool.EVENTS) "Painel" else "Tiles") { rightState = if (curRight() > 0f) 0f else 230f }
         }
     }
 
@@ -159,22 +160,30 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
                     horizontalArrangement = Arrangement.spacedBy(if (wide) 10.dp else 6.dp),
                 ) {
                     val btn = if (wide) 40.dp else 36.dp
-                    ToolButton(R.drawable.tool_move, "Mover", btn, vm.tool == MapTool.MOVE) { vm.tool = MapTool.MOVE }
-                    ToolButton(R.drawable.tool_pencil, "Pincel", btn, vm.tool == MapTool.PENCIL) { vm.tool = MapTool.PENCIL }
-                    ToolButton(R.drawable.tool_fill, "Balde de tinta", btn, vm.tool == MapTool.FILL) { vm.tool = MapTool.FILL }
-                    ToolButton(R.drawable.tool_picker, "Conta-gotas", btn, vm.tool == MapTool.PICKER) { vm.tool = MapTool.PICKER }
-                    ToolButton(R.drawable.tool_select, "Seleção", btn, vm.tool == MapTool.SELECT) {
-                        if (vm.tool == MapTool.SELECT) vm.stamp = null
-                        vm.tool = MapTool.SELECT
+                    val inEvents = vm.tool == MapTool.EVENTS
+                    // Mover vale nos dois modos; as ferramentas de desenhar só existem no modo Mapa
+                    ToolButton(R.drawable.tool_move, "Mover", btn, vm.tool == MapTool.MOVE || inEvents) { if (!inEvents) vm.tool = MapTool.MOVE }
+                    if (inEvents) {
+                        ToolButton(R.drawable.tool_add, "Novo evento", btn, false) { showNewEvent = true }
+                    } else {
+                        ToolButton(R.drawable.tool_pencil, "Pincel", btn, vm.tool == MapTool.PENCIL) { vm.tool = MapTool.PENCIL }
+                        ToolButton(R.drawable.tool_fill, "Balde de tinta", btn, vm.tool == MapTool.FILL) { vm.tool = MapTool.FILL }
+                        ToolButton(R.drawable.tool_picker, "Conta-gotas", btn, vm.tool == MapTool.PICKER) { vm.tool = MapTool.PICKER }
+                        ToolButton(R.drawable.tool_select, "Seleção", btn, vm.tool == MapTool.SELECT) {
+                            if (vm.tool == MapTool.SELECT) vm.stamp = null
+                            vm.tool = MapTool.SELECT
+                        }
                     }
+                    // Modo atual: botão claro e com borda grossa; o outro fica escurecido
+                    ToolButton(R.drawable.tool_map, "Map", btn, !inEvents, dim = inEvents) { vm.showMap() }
                     ToolButton(
                         when (vm.gameVersion) {
                             "pokefirered" -> R.drawable.tool_events_fr
                             "pokeruby" -> R.drawable.tool_events_rs
                             else -> R.drawable.tool_events_em
                         },
-                        "Eventos", btn, vm.tool == MapTool.EVENTS,
-                    ) { vm.toggleEvents() }
+                        "Eventos", btn, inEvents, dim = !inEvents,
+                    ) { vm.showEvents() }
                 }
                 if (wide) actions()
             }
@@ -218,17 +227,22 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
             }
         }
         PrefabDialogs(vm) { if (!wide) rightState = 0f }
+        if (showNewEvent) NewEventDialog(vm, onDismiss = { showNewEvent = false }, onAdded = { if (curRight() <= 0f) rightState = 230f })
     }
 }
 
 @Composable
-private fun ToolButton(icon: Int, label: String, side: Dp, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+private fun ToolButton(icon: Int, label: String, side: Dp, selected: Boolean, enabled: Boolean = true, dim: Boolean = false, onClick: () -> Unit) {
     val shape = RoundedCornerShape(6.dp)
     Box(
         Modifier
             .size(side)
             .clip(shape)
-            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+            .background(
+                if (selected) MaterialTheme.colorScheme.primaryContainer
+                else if (dim) MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                else MaterialTheme.colorScheme.surface,
+            )
             .border(if (selected) 3.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, shape)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -237,7 +251,7 @@ private fun ToolButton(icon: Int, label: String, side: Dp, selected: Boolean, en
             bitmap = ImageBitmap.imageResource(icon),
             contentDescription = label,
             modifier = Modifier.size(side - 8.dp),
-            alpha = if (enabled) 1f else 0.35f,
+            alpha = if (!enabled) 0.35f else if (dim) 0.5f else 1f,
             filterQuality = FilterQuality.None,
         )
     }
@@ -425,6 +439,18 @@ private fun MapCenter(vm: MapsViewModel) {
     // Ajusta ao abrir outro mapa (e na primeira vez que a área ganha tamanho), sem mexer ao redimensionar painéis.
     LaunchedEffect(v?.name, v?.layout?.id, size.width > 0 && size.height > 0) { fit() }
 
+    // O botão + pede um objeto novo: entra no bloco do centro da tela, como o Porymap
+    LaunchedEffect(vm.addRequest) {
+        if (!vm.addRequest) return@LaunchedEffect
+        vm.addRequest = false
+        if (v != null && size.width > 0) {
+            val c = zoom * density * 16f
+            vm.addObject(floor((size.width / 2f - offset.x) / c).toInt(), floor((size.height / 2f - offset.y) / c).toInt())
+        }
+    }
+    // Sprites dos objetos do mapa (e do que for escolhido no painel) carregam fora da thread da tela
+    LaunchedEffect(vm.objects, vm.catalog) { vm.objects.forEach { vm.requestSprite(it.gfx, it.movement) } }
+
     // Prévia da colagem (bloco sob o dedo) e retângulo sendo selecionado
     var hover by remember(v) { mutableStateOf<IntOffset?>(null) }
     var selection by remember(v) { mutableStateOf<Pair<IntOffset, IntOffset>?>(null) }
@@ -472,6 +498,8 @@ private fun MapCenter(vm: MapsViewModel) {
                             else -> vm.tool
                         }
                         var last = cell(down.position)
+                        // Eventos: só arrasta o objeto que já está selecionado; o resto anda pelo mapa
+                        val dragObj = if (events && inside(last) && vm.selectedObj >= 0 && vm.objectAt(last.x, last.y) == vm.selectedObj) vm.selectedObj else -1
                         var dragging = false
                         var multi = false
                         var fingers = 1
@@ -547,6 +575,10 @@ private fun MapCenter(vm: MapsViewModel) {
                                 if (pasting) hover = now
                                 anchor?.let { selection = it to clamp(now) }
                                 change.consume()
+                            } else if (change != null && dragging && dragObj >= 0) {
+                                val now = cell(change.position)
+                                if (inside(now)) vm.moveObject(dragObj, now.x, now.y)
+                                change.consume()
                             } else if (change != null && dragging && tool == MapTool.MOVE) {
                                 offset = clampOffset(offset + event.calculatePan(), zoom)
                                 change.consume()
@@ -567,7 +599,9 @@ private fun MapCenter(vm: MapsViewModel) {
                         hover = null
                         selection = null
                         vm.endStroke()
+                        vm.endObjStroke()
                         if (fingers == 2 && !moved && end - down.uptimeMillis < 400) vm.undo()
+                        if (events && !multi && !dragging && !held && inside(last)) vm.tapObject(last.x, last.y)
                         if (!multi && !dragging && !held) {
                             when (tool) {
                                 MapTool.PENCIL -> vm.paint(last.x, last.y, last.x, last.y)
@@ -667,6 +701,27 @@ private fun MapCenter(vm: MapsViewModel) {
                     }
                     selection?.let { (a, b) ->
                         box(min(a.x, b.x), min(a.y, b.y), abs(a.x - b.x) + 1, abs(a.y - b.y) + 1, Color.White)
+                    }
+                    if (vm.tool == MapTool.EVENTS) {
+                        vm.revision
+                        vm.spriteRev
+                        vm.objects.forEach { o ->
+                            val img = vm.spriteOf(o.gfx, o.movement)
+                            if (img != null) {
+                                val l = (offset.x + (o.x * 16 - max(0, (img.width - 16) / 2)) * s).roundToInt()
+                                val t = (offset.y + (o.y * 16 - max(0, img.height - 16)) * s).roundToInt()
+                                drawImage(
+                                    image = img,
+                                    dstOffset = IntOffset(l, t),
+                                    dstSize = IntSize(max(1, (img.width * s).roundToInt()), max(1, (img.height * s).roundToInt())),
+                                    filterQuality = FilterQuality.None,
+                                )
+                            } else {
+                                // sem sprite (clone, Pokémon sem overworld.png...): quadrado verde no bloco
+                                drawRect(Color(0xAA00C853), Offset(offset.x + o.x * bs, offset.y + o.y * bs), Size(bs, bs))
+                            }
+                        }
+                        vm.objects.getOrNull(vm.selectedObj)?.let { box(it.x, it.y, 1, 1, Color.White) }
                     }
                     val h = hover
                     if (h != null && ghost != null && stamp != null) {
@@ -781,21 +836,7 @@ private fun MapCenter(vm: MapsViewModel) {
 
 @Composable
 private fun RightPanel(vm: MapsViewModel, onClosePanel: () -> Unit) {
-    if (vm.tool == MapTool.EVENTS) EventsPanel() else TilesRightPanel(vm, onClosePanel)
-}
-
-/** Modo Eventos: painel limpo (sem abas de tiles/colisão/prefabs). A edição de eventos vem depois. */
-@Composable
-private fun EventsPanel() {
-    Column(Modifier.fillMaxSize().padding(10.dp)) {
-        Text("Eventos", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-        Text(
-            "Modo só de mover: arraste para andar pelo mapa e use a pinça para o zoom. Nada é desenhado aqui. Toque no ícone de novo para voltar.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 6.dp),
-        )
-    }
+    if (vm.tool == MapTool.EVENTS) EventsPanel(vm) else TilesRightPanel(vm, onClosePanel)
 }
 
 @Composable

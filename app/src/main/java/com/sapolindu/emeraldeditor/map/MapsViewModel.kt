@@ -72,16 +72,20 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
     /** base_game_version do projeto aberto (escolhe o ícone de Eventos, como o Porymap). */
     var gameVersion by mutableStateOf("pokeemerald"); private set
 
-    /** Botão Eventos: entra no modo Eventos (sem desenhar, só mover); tocar de novo volta ao Mover. */
-    fun toggleEvents() {
-        if (tool == MapTool.EVENTS) {
-            tool = MapTool.MOVE
-            return
-        }
+    /** Botão Eventos: entra no modo Eventos (as ferramentas de desenhar do mapa saem). */
+    fun showEvents() {
+        if (tool == MapTool.EVENTS) return
         endStroke()
         awaitingArea = null
         stamp = null
         tool = MapTool.EVENTS
+    }
+
+    /** Botão Map: volta ao modo Mapa (ferramenta Mover). */
+    fun showMap() {
+        if (tool != MapTool.EVENTS) return
+        endObjStroke()
+        tool = MapTool.MOVE
     }
     /** Muda a cada edição para a tela redesenhar. */
     var revision by mutableIntStateOf(0); private set
@@ -105,6 +109,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
     private class Border(val path: String, val before: IntArray, val after: IntArray) : Edit()
     private class MapLayout(val map: String, val before: String, val after: String) : Edit()
     private class Tilesets(val id: String, val before: Pair<String, String>, val after: Pair<String, String>) : Edit()
+    private class Objects(val map: String, val before: List<ObjEvent>, val after: List<ObjEvent>, val selBefore: Int, val selAfter: Int) : Edit()
     private class History { val undo = ArrayList<Edit>(); val redo = ArrayList<Edit>() }
 
     // Sem limite de tamanho; um histórico por mapa, mantido ao trocar de mapa e depois de salvar.
@@ -120,9 +125,146 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
     var layoutIds by mutableStateOf<List<String>>(emptyList()); private set
     var tilesetNames by mutableStateOf(emptyList<String>() to emptyList<String>()); private set
 
+    // ───────────────────────── Eventos (object_events do map.json) ─────────────────────────
+
+    var catalog by mutableStateOf<EventCatalog?>(null); private set
+    var objects by mutableStateOf<List<ObjEvent>>(emptyList()); private set
+    var selectedObj by mutableIntStateOf(-1); private set
+    var enabledEventTypes by mutableStateOf(listOf("Object")); private set
+
+    /** O botão + pede um objeto novo; o mapa responde com o bloco do centro da tela (como o Porymap). */
+    var addRequest by mutableStateOf(false)
+
+    /** Muda quando um sprite termina de carregar, para a tela redesenhar. */
+    var spriteRev by mutableIntStateOf(0); private set
+
+    private val objectsByMap = HashMap<String, List<ObjEvent>>()
+    private val savedObjects = HashMap<String, List<ObjEvent>>()
+    private var objKey = ""
+    private var defaultElevation = 3
+    private var typedObjects = false
+    private val sprites = HashMap<String, ImageBitmap?>()
+    private val spriteAsked = HashSet<String>()
+
+    private fun objectsOf(name: String): List<ObjEvent> = objectsByMap[name] ?: MapEvents.parseObjects(mapJson(name))
+
+    private fun applyEventCfg(text: String) {
+        fun flag(k: String, def: Boolean) =
+            Regex("(?m)^" + k + "\\s*=\\s*(\\S+)").find(text)?.groupValues?.get(1)?.let { it == "1" || it.equals("true", true) } ?: def
+        val fr = cfg.firered
+        defaultElevation = Regex("(?m)^default_elevation\\s*=\\s*(\\d+)").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 3
+        typedObjects = flag("enable_event_clone_object", fr)
+        enabledEventTypes = buildList {
+            add("Object")
+            if (typedObjects) add("Clone Object")
+            add("Warp")
+            add("Trigger")
+            if (flag("enable_event_weather_trigger", !fr)) add("Weather Trigger")
+            add("Sign")
+            add("Hidden Item")
+            if (flag("enable_event_secret_base", !fr)) add("Secret Base")
+            add("Heal Location")
+        }
+    }
+
+    fun spriteOf(gfx: String, movement: String): ImageBitmap? = sprites["$gfx|$movement"]
+
+    /** Carrega o sprite fora da thread da tela; spriteRev muda quando ficar pronto. */
+    fun requestSprite(gfx: String, movement: String) {
+        val cat = catalog ?: return
+        if (gfx.isEmpty() || !spriteAsked.add("$gfx|$movement")) return
+        viewModelScope.launch {
+            val img = withContext(Dispatchers.IO) {
+                cat.sprite(gfx, movement)?.takeIf { it.w > 0 && it.h > 0 }?.let { s ->
+                    Bitmap.createBitmap(s.w, s.h, Bitmap.Config.ARGB_8888).also { it.setPixels(s.argb, 0, s.w, 0, 0, s.w, s.h) }.asImageBitmap()
+                }
+            }
+            sprites["$gfx|$movement"] = img
+            spriteRev++
+        }
+    }
+
+    /** Fecha a ação em andamento (arrastar/digitar) como um passo do desfazer. */
+    fun endObjStroke() {
+        objKey = ""
+    }
+
+    private fun commitObjects(after: List<ObjEvent>, sel: Int, key: String) {
+        val v = view ?: return
+        val before = objects
+        if (before == after && sel == selectedObj) return
+        endStroke()
+        savedObjects.getOrPut(v.name) { before }
+        val h = histories.getOrPut(v.name) { History() }
+        val last = h.undo.lastOrNull()
+        if (key.isNotEmpty() && key == objKey && last is Objects && last.map == v.name) {
+            h.undo[h.undo.size - 1] = Objects(v.name, last.before, after, last.selBefore, sel)
+            h.redo.clear()
+        } else {
+            push(v.name, Objects(v.name, before, after, selectedObj, sel))
+        }
+        objKey = key
+        objectsByMap[v.name] = after
+        objects = after
+        selectedObj = sel
+        revision++
+        refresh()
+    }
+
+    fun objectAt(x: Int, y: Int): Int = objects.indexOfLast { it.x == x && it.y == y }
+
+    fun tapObject(x: Int, y: Int) {
+        selectedObj = objectAt(x, y)
+    }
+
+    fun selectObject(i: Int) {
+        selectedObj = i.coerceIn(-1, objects.size - 1)
+    }
+
+    fun addObject(x: Int, y: Int) {
+        val c = catalog
+        val v = view ?: return
+        if (c == null || mapBusy) return
+        if (objects.size >= c.maxObjects) {
+            toast("Limite de ${c.maxObjects} objetos neste mapa.")
+            return
+        }
+        val typed = typedObjects || objects.any { "type" in it.extra || it.raw != null }
+        val e = ObjEvent(
+            gfx = c.defaultGfx,
+            x = x.coerceIn(0, v.layout.width - 1), y = y.coerceIn(0, v.layout.height - 1),
+            elevation = defaultElevation,
+            movement = c.movements.firstOrNull() ?: "0",
+            trainerType = c.trainerTypes.firstOrNull() ?: "0",
+            extra = if (typed) mapOf("type" to "object") else emptyMap(),
+        )
+        commitObjects(objects + e, objects.size, "")
+    }
+
+    fun moveObject(i: Int, x: Int, y: Int) {
+        val v = view ?: return
+        val o = objects.getOrNull(i)?.takeIf { it.editable } ?: return
+        val nx = x.coerceIn(0, v.layout.width - 1)
+        val ny = y.coerceIn(0, v.layout.height - 1)
+        if (o.x == nx && o.y == ny) return
+        commitObjects(objects.toMutableList().also { it[i] = o.copy(x = nx, y = ny) }, i, "drag:$i")
+    }
+
+    fun updateObject(i: Int, key: String, change: (ObjEvent) -> ObjEvent) {
+        val o = objects.getOrNull(i)?.takeIf { it.editable } ?: return
+        commitObjects(objects.toMutableList().also { it[i] = change(o) }, i, "f:$i:$key")
+    }
+
+    fun deleteObject(i: Int) {
+        if (i !in objects.indices) return
+        val after = objects.toMutableList().also { it.removeAt(i) }
+        commitObjects(after, minOf(i, after.size - 1), "")
+    }
+
     private fun toast(text: String) = Toast.makeText(getApplication<Application>(), text, Toast.LENGTH_LONG).show()
 
     private fun push(map: String, e: Edit) {
+        objKey = ""
         val h = histories.getOrPut(map) { History() }
         h.undo.add(e)
         h.redo.clear()
@@ -206,7 +348,8 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         unsaved = saved.any { (path, old) -> edited[path]?.contentEquals(old) == false } ||
             savedBorders.any { (path, old) -> borders[path]?.contentEquals(old) == false } ||
             savedLayout.any { (map, old) -> mapLayout[map] != old } ||
-            savedTilesets.any { (id, old) -> tilesets[id] != old }
+            savedTilesets.any { (id, old) -> tilesets[id] != old } ||
+            savedObjects.any { (map, old) -> objectsByMap[map] != old }
     }
 
     private fun track(path: String, i: Int, before: Int) {
@@ -233,6 +376,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun step(back: Boolean) {
         endStroke()
+        objKey = ""
         val v = view ?: return
         if (mapBusy) return
         val h = histories[v.name] ?: return
@@ -249,6 +393,13 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
             }
             is Border -> {
                 borders[e.path]?.let { (if (back) e.before else e.after).copyInto(it) }
+                revision++
+            }
+            is Objects -> {
+                val list = if (back) e.before else e.after
+                objectsByMap[e.map] = list
+                objects = list
+                selectedObj = (if (back) e.selBefore else e.selAfter).coerceIn(-1, list.size - 1)
                 revision++
             }
             else -> {
@@ -277,6 +428,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         val edges = savedBorders.keys.mapNotNull { p -> borders[p]?.takeIf { !it.contentEquals(savedBorders[p]) }?.let { p to it.copyOf() } }
         val maps = savedLayout.keys.mapNotNull { m -> mapLayout[m]?.takeIf { it != savedLayout[m] }?.let { m to it } }
         val sets = savedTilesets.keys.mapNotNull { id -> tilesets[id]?.takeIf { it != savedTilesets[id] }?.let { id to it } }
+        val objs = savedObjects.keys.mapNotNull { m -> objectsByMap[m]?.takeIf { it != savedObjects[m] }?.let { m to it } }
         saving = true
         viewModelScope.launch {
             var text = "Salvo"
@@ -287,6 +439,10 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                     for ((m, id) in maps) {
                         val p = "data/maps/$m/map.json"
                         f.writeBytes(p, MapParsers.setJsonString(String(read(p)), "layout", id).toByteArray())
+                    }
+                    for ((m, list) in objs) {
+                        val p = "data/maps/$m/map.json"
+                        f.writeBytes(p, MapEvents.writeObjects(String(read(p)), list).toByteArray())
                     }
                     if (sets.isNotEmpty()) {
                         val p = "data/layouts/layouts.json"
@@ -302,6 +458,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                 savedBorders.putAll(edges)
                 savedLayout.putAll(maps)
                 savedTilesets.putAll(sets)
+                savedObjects.putAll(objs)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -602,6 +759,14 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         savedBorders.clear()
         saved.clear()
         pending.clear()
+        objectsByMap.clear()
+        savedObjects.clear()
+        sprites.clear()
+        spriteAsked.clear()
+        objects = emptyList()
+        selectedObj = -1
+        catalog = null
+        objKey = ""
         prefabs = emptyList()
         prefabsError = ""
         awaitingArea = null
@@ -635,6 +800,11 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                 layoutIds = data.third.keys.toList()
                 tilesetNames = withContext(Dispatchers.IO) { TilesetLoader(f, cfg).names() }
                 expanded = data.second.take(1).map { it.label }.toSet()
+                val ev = withContext(Dispatchers.IO) {
+                    runCatching { EventCatalog.load(f) }.getOrNull() to f.readText("porymap.project.cfg").orEmpty()
+                }
+                catalog = ev.first
+                applyEventCfg(ev.second)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -656,11 +826,15 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         message = ""
         job = viewModelScope.launch {
             try {
-                view = withContext(Dispatchers.IO) { build(name) }
+                val loaded = withContext(Dispatchers.IO) { build(name) to objectsOf(name) }
+                view = loaded.first
+                objects = loaded.second
+                selectedObj = -1
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 view = null
+                objects = emptyList()
                 message = e.message ?: e.javaClass.simpleName
             }
             mapBusy = false
