@@ -32,6 +32,12 @@ class SafFiles(private val cr: ContentResolver, private val tree: Uri) : Project
         return id
     }
 
+    /** Filhos da pasta [path] (nome -> é pasta), ou null se ela não existir. */
+    fun listDir(path: String): Map<String, Boolean>? {
+        val id = find(path) ?: return null
+        return children(id).mapValues { it.value.second }
+    }
+
     /** Grava o arquivo; se ainda não existir (ex.: prefabs.json), cria na pasta certa. */
     fun writeBytes(path: String, bytes: ByteArray) {
         val id = find(path) ?: create(path)

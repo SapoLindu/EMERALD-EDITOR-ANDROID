@@ -1,6 +1,18 @@
 package com.sapolindu.emeraldeditor.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -111,10 +123,10 @@ private fun WildsBody(vm: MapsViewModel, doc: WildDoc) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(vm.selected, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             if (g != null) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Box(Modifier.weight(1f)) { PickerField("Grupo (base label)", g.label) { dialog = "group" } }
-                    TextButton(onClick = { dialog = "new" }) { Text("+ Novo") }
-                    TextButton(onClick = { dialog = "del" }) { Text("Excluir") }
+                PickerField("Grupo (base label)", g.label) { dialog = "group" }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { dialog = "new" }, modifier = Modifier.weight(1f)) { Text("+ Novo grupo", maxLines = 1) }
+                    OutlinedButton(onClick = { dialog = "del" }, modifier = Modifier.weight(1f)) { Text("Excluir grupo", maxLines = 1) }
                 }
             } else {
                 Text("Este mapa não tem encontros selvagens.", style = MaterialTheme.typography.bodyMedium)
@@ -134,16 +146,29 @@ private fun WildsBody(vm: MapsViewModel, doc: WildDoc) {
             }
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (info == null) {
-                    Text("Este grupo não tem a tabela ${f.name}.", style = MaterialTheme.typography.bodyMedium)
-                    OutlinedButton(onClick = { setTable(WildData.newInfo(f, doc)) }) { Text("+ Adicionar tabela ${f.name}") }
+                    val shape = RoundedCornerShape(12.dp)
+                    Column(
+                        Modifier.fillMaxWidth().clip(shape).border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), shape).padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(f.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Este grupo ainda não tem essa tabela de encontros (${f.rates.size} slots).",
+                            style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
+                        )
+                        FilledTonalButton(onClick = { setTable(WildData.newInfo(f, doc)) }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Adicionar tabela", maxLines = 1)
+                        }
+                    }
                 } else {
                     val clip = wildClip
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { wildClip = info }) { Text("Copiar") }
-                        if (clip != null) TextButton(onClick = { setTable(WildData.paste(f, doc, clip)) }) { Text("Colar") }
-                        TextButton(onClick = { setTable(null) }) { Text("Remover tabela") }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { wildClip = info }, modifier = Modifier.weight(1f)) { Text("Copiar", maxLines = 1) }
+                        if (clip != null) OutlinedButton(onClick = { setTable(WildData.paste(f, doc, clip)) }, modifier = Modifier.weight(1f)) { Text("Colar", maxLines = 1) }
+                        OutlinedButton(onClick = { setTable(null) }, modifier = Modifier.weight(1f)) { Text("Remover", maxLines = 1) }
                     }
-                    WildTable(f, info) { dialog = it }
+                    WildTable(vm, f, info) { dialog = it }
                 }
             }
         }
@@ -157,7 +182,7 @@ private fun WildsBody(vm: MapsViewModel, doc: WildDoc) {
         when (kind) {
             "group" -> ListPickerDialog("Grupo", groups.map { it.label }, g?.label.orEmpty(), false,
                 { picked -> groupSel = groups.indexOfFirst { it.label == picked }.coerceAtLeast(0); close() }) { close() }
-            "species" -> if (info != null) ListPickerDialog("Slot $slot: espécie", species, info.mons.getOrNull(slot)?.species.orEmpty(), true,
+            "species" -> if (info != null) WildSpeciesPicker(vm, "Slot $slot: espécie", species, info.mons.getOrNull(slot)?.species.orEmpty(),
                 { sp -> setTable(info.copy(mons = info.mons.mapIndexed { i, m -> if (i == slot) m.copy(species = sp) else m })); close() }) { close() }
             "min" -> if (info != null && slot in info.mons.indices) {
                 WildNumDialog("Slot $slot: Min Level", info.mons[slot].min, doc.minLevel, doc.maxLevel,
@@ -184,7 +209,7 @@ private fun WildsBody(vm: MapsViewModel, doc: WildDoc) {
 
 /** A tabela do Porymap: Slot, Group (só se o tipo tem subgrupos), Species, Min Level, Max Level, Chance, Ratio, Rate. */
 @Composable
-private fun WildTable(f: WildField, info: WildInfo, onCell: (String) -> Unit) {
+private fun WildTable(vm: MapsViewModel, f: WildField, info: WildInfo, onCell: (String) -> Unit) {
     val hasGroups = f.groups.isNotEmpty()
     val pct = remember(f) { WildData.percents(f) }
     val total = WILD_W_SLOT + (if (hasGroups) WILD_W_GROUP else 0.dp) + WILD_W_SPECIES + WILD_W_LEVEL * 2 + WILD_W_CHANCE + WILD_W_RATIO + WILD_W_RATE
@@ -204,7 +229,7 @@ private fun WildTable(f: WildField, info: WildInfo, onCell: (String) -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     WildTextCell(WILD_W_SLOT, i.toString())
                     if (hasGroups) WildTextCell(WILD_W_GROUP, WildData.groupName(f, i))
-                    WildEditCell(WILD_W_SPECIES, m.species) { onCell("species:$i") }
+                    WildSpeciesCell(vm, WILD_W_SPECIES, m.species) { onCell("species:$i") }
                     WildEditCell(WILD_W_LEVEL, m.min.toString()) { onCell("min:$i") }
                     WildEditCell(WILD_W_LEVEL, m.max.toString()) { onCell("max:$i") }
                     WildTextCell(WILD_W_CHANCE, String.format(java.util.Locale.US, "%.2f%%", pct.getOrElse(i) { 0.0 } * 100))
@@ -280,6 +305,8 @@ private fun WildNewGroupDialog(vm: MapsViewModel, doc: WildDoc, cur: WildGroup?,
     val valid = Regex("[A-Za-z_][A-Za-z0-9_]*").matches(label) && !vm.wildLabelTaken(label)
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.fillMaxWidth(0.96f),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
         title = { Text("Novo grupo de wild") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -322,5 +349,98 @@ private fun WildNewGroupDialog(vm: MapsViewModel, doc: WildDoc, cur: WildGroup?,
             }) { Text("Criar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+@Composable
+private fun WildIcon(vm: MapsViewModel, species: String, size: androidx.compose.ui.unit.Dp) {
+    val image by produceState<ImageBitmap?>(null, species) { value = vm.wildIcon(species) }
+    Box(Modifier.size(size)) {
+        image?.let { Image(it, species, Modifier.fillMaxSize(), filterQuality = FilterQuality.None) }
+    }
+}
+
+/** SPECIES_MR_MIME_GALARIAN -> "Mr Mime Galarian". */
+private fun wildPretty(species: String): String =
+    species.removePrefix("SPECIES_").lowercase().split('_').filter { it.isNotEmpty() }
+        .joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }.ifEmpty { "(nenhum)" }
+
+/** Célula da espécie: ícone do Pokémon ao lado do nome; toque abre o seletor. */
+@Composable
+private fun WildSpeciesCell(vm: MapsViewModel, w: Dp, species: String, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(6.dp)
+    Box(Modifier.width(w).padding(2.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clip(shape).border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), shape)
+                .clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            WildIcon(vm, species, 32.dp)
+            Column(Modifier.weight(1f)) {
+                Text(wildPretty(species), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(species, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+/**
+ * Escolha da espécie do slot: barra de busca em cima e uma tabela (Ícone / Espécie) com todas as espécies do projeto.
+ * A busca acha pelo nome ou pela constante (ex.: "mime", "SPECIES_MR"); se não achar, dá para usar o texto digitado.
+ */
+@Composable
+private fun WildSpeciesPicker(vm: MapsViewModel, title: String, options: List<String>, current: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+    var q by remember { mutableStateOf("") }
+    val shown = remember(q, options) {
+        val n = q.trim().uppercase().replace(' ', '_')
+        if (n.isEmpty()) options else options.filter { it.contains(n) }
+    }
+    val typed = q.trim().uppercase().replace(' ', '_').let { if (it.isEmpty() || it.startsWith("SPECIES_")) it else "SPECIES_$it" }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.fillMaxWidth(0.96f),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = q, onValueChange = { q = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Buscar espécie") },
+                    trailingIcon = { if (q.isNotEmpty()) TextButton(onClick = { q = "" }) { Text("Limpar") } },
+                )
+                Text("${shown.size} de ${options.size} espécies", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (typed.isNotEmpty() && typed !in options) {
+                    TextButton(onClick = { onPick(typed) }) { Text("Usar “$typed”", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                }
+                Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)) {
+                    WildTextCell(56.dp, "Ícone", true)
+                    WildTextCell(200.dp, "Espécie", true)
+                }
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
+                    items(shown, key = { it }) { sp ->
+                        val sel = sp == current
+                        Column {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .background(if (sel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
+                                    .clickable { onPick(sp) }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(Modifier.width(56.dp), contentAlignment = Alignment.Center) { WildIcon(vm, sp, 40.dp) }
+                                Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
+                                    Text(wildPretty(sp), style = MaterialTheme.typography.bodyMedium, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(sp, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Fechar") } },
     )
 }

@@ -257,6 +257,15 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         refresh()
     }
 
+    private var wildIcons: WildIcons? = null
+
+    /** Ícone do Pokémon (graphics/pokemon/.../icon.png) para a tabela de wild; null se o projeto não tem. */
+    suspend fun wildIcon(species: String): ImageBitmap? {
+        val f = files ?: return null
+        val l = wildIcons?.takeIf { it.owner === f } ?: WildIcons(f).also { wildIcons = it }
+        return l.icon(species)
+    }
+
     // ───────────────────────── Connections (conexões do map.json) ─────────────────────────
 
     /** Conexões do mapa aberto (todas, inclusive dive/emerge). */
