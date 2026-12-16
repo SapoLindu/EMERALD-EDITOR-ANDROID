@@ -31,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -132,10 +133,6 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
             ActionButton(R.drawable.ic_undo, "Desfazer", vm.canUndo) { vm.undo() }
             ActionButton(R.drawable.ic_redo, "Refazer", vm.canRedo) { vm.redo() }
             ActionButton(R.drawable.ic_save, "Salvar", vm.unsaved) { vm.save() }
-            if (vm.tool != MapTool.HEADER && vm.tool != MapTool.CONNECTIONS && vm.tool != MapTool.WILDS) {
-                BarButton("Mapas") { leftState = if (curLeft() > 0f) 0f else 190f }
-                BarButton(if (vm.tool == MapTool.EVENTS) "Painel" else "Tiles") { rightState = if (curRight() > 0f) 0f else 230f }
-            }
         }
     }
 
@@ -147,6 +144,10 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
             ) {
                 Box(Modifier.size(32.dp).clickable(onClick = onExit), contentAlignment = Alignment.Center) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", modifier = Modifier.size(20.dp))
+                }
+                // Menu (File / Tools): abre uma janela por cima de tudo
+                Box(Modifier.size(36.dp).clickable { vm.menuOpen = true }, contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Menu, contentDescription = "Menu", modifier = Modifier.size(22.dp))
                 }
                 // Em tela estreita o nome vai para cima do mapa, para os botões caberem
                 if (wide) {
@@ -265,6 +266,7 @@ fun MapsScreen(uri: Uri, onExit: () -> Unit, vm: MapsViewModel = viewModel()) {
             }
         }
         PrefabDialogs(vm) { if (!wide) rightState = 0f }
+        MapsMenuHost(vm)
         if (showNewEvent) NewEventDialog(vm, onDismiss = { showNewEvent = false }, onAdded = { if (curRight() <= 0f) rightState = 230f })
     }
 }
@@ -304,13 +306,6 @@ private fun ActionButton(icon: Int, label: String, enabled: Boolean, onClick: ()
             tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
             modifier = Modifier.size(24.dp),
         )
-    }
-}
-
-@Composable
-private fun BarButton(text: String, onClick: () -> Unit) {
-    Box(Modifier.fillMaxHeight().clickable(onClick = onClick).padding(horizontal = 7.dp), contentAlignment = Alignment.Center) {
-        Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
     }
 }
 
@@ -1027,7 +1022,7 @@ private fun DataPanel(vm: MapsViewModel) {
 
 /** Campo que abre uma lista com busca. */
 @Composable
-private fun MapPicker(label: String, value: String, options: List<String>, onPick: (String) -> Unit) {
+internal fun MapPicker(label: String, value: String, options: List<String>, onPick: (String) -> Unit) {
     var open by remember { mutableStateOf(value = false) }
     var query by remember { mutableStateOf("") }
     fun short(s: String) = s.removePrefix("gTileset_").removePrefix("LAYOUT_")

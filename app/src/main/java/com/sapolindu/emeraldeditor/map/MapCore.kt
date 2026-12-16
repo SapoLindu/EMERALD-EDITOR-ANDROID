@@ -175,6 +175,9 @@ class Tileset(
     val metatiles: IntArray,
     val tilesPerMetatile: Int,
 ) {
+    /** Cópia que divide os pixels e paletas, mas tem a própria lista de metatiles (para o editor mexer sem afetar o cache). */
+    fun withMetatiles(m: IntArray) = Tileset(label, tilesW, tilesH, tilePx, palettes, m, tilesPerMetatile)
+
     val metatileCount: Int get() = metatiles.size / tilesPerMetatile
     val tileCount: Int get() = (tilesW / 8) * (tilesH / 8)
 
@@ -256,6 +259,26 @@ class TilesetLoader(private val files: ProjectFiles, private val cfg: ProjectCfg
         return Tileset(label, png.w, png.h, png.idx, pals, meta, tpm)
     }
 
+    private fun member(label: String, name: String): String? {
+        val body = Regex("struct\\s+Tileset\\s+" + Regex.escape(label) + "\\s*=\\s*\\{(.*?)\\}\\s*;", RegexOption.DOT_MATCHES_ALL)
+            .find(headers)?.groupValues?.get(1) ?: return null
+        return Regex("\\." + name + "\\s*=\\s*([^,\\n}]+)").find(body)?.groupValues?.get(1)?.trim()
+    }
+
+    private fun dirOf(label: String, secondary: Boolean) = "data/tilesets/" + (if (secondary) "secondary" else "primary") + "/" +
+        label.removePrefix("gTileset_").replace(Regex("([a-z])([A-Z0-9])"), "$1_$2").lowercase()
+
+    /** Caminho do metatiles.bin do tileset. */
+    fun metatilesPath(label: String, secondary: Boolean): String =
+        member(label, "metatiles")?.let { incbin(metatilesH, it) } ?: (dirOf(label, secondary) + "/metatiles.bin")
+
+    /** Caminho do metatile_attributes.bin do tileset. */
+    fun attributesPath(label: String, secondary: Boolean): String =
+        member(label, "metatileAttributes")?.let { incbin(metatilesH, it) } ?: (dirOf(label, secondary) + "/metatile_attributes.bin")
+
+    /** metatile_attributes.bin do tileset (bytes crus), ou null se não achar. */
+    fun attributes(label: String, secondary: Boolean): ByteArray? = files.readBytes(attributesPath(label, secondary))
+
     private fun incbin(text: String, symbol: String): String? =
         Regex("\\b" + Regex.escape(symbol) + "\\s*\\[\\s*\\]\\s*=\\s*(?:INCBIN|INCGFX)_[US]\\d+\\(\\s*\"([^\"]+)\"")
             .find(text)?.groupValues?.get(1)
@@ -310,6 +333,10 @@ class MapRenderer(val cfg: ProjectCfg, val primary: Tileset?, val secondary: Til
 
     @Synchronized
     fun metatile(id: Int): IntArray = cache.getOrPut(id) { build(id) }
+
+    /** Esquece o desenho do metatile (depois de mudar os tiles dele). */
+    @Synchronized
+    fun invalidate(id: Int) { cache.remove(id) }
 
     private fun build(id: Int): IntArray {
         val inPrimary = id < cfg.primaryMetatiles

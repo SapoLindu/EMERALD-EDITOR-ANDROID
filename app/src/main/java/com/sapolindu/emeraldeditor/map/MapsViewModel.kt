@@ -2,6 +2,7 @@ package com.sapolindu.emeraldeditor.map
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.runtime.getValue
@@ -29,6 +30,9 @@ class MapChunk(val bx: Int, val by: Int, val wPx: Int, val hPx: Int, val bitmap:
 }
 
 enum class PanelTab(val title: String) { TILES("Tiles"), COLLISION("Colisão"), PREFABS("Prefabs"), DATA("Dados") }
+
+/** Layout a criar junto com um mapa novo. */
+class LayoutForm(val w: Int, val h: Int, val primary: String, val secondary: String)
 
 /** EVENTS: modo Eventos. HEADER: modo Header (tela cheia, sem mapa). Nenhum dos dois desenha. */
 enum class MapTool { MOVE, PENCIL, FILL, PICKER, SELECT, EVENTS, HEADER, CONNECTIONS, WILDS }
@@ -133,6 +137,7 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
     private val edited = ConcurrentHashMap<String, IntArray>()
     private var files: SafFiles? = null
     private var cfg = ProjectCfg(false, false)
+    private var cfgRaw: String? = null
     private var layouts: Map<String, LayoutInfo> = emptyMap()
     private var loader: TilesetLoader? = null
     private var job: Job? = null
@@ -1467,7 +1472,9 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val data = withContext(Dispatchers.IO) {
-                    val c = ProjectCfg.parse(f.readText("porymap.project.cfg"))
+                    val rawCfg = f.readText("porymap.project.cfg")
+                    cfgRaw = rawCfg
+                    val c = ProjectCfg.parse(rawCfg)
                     val g = MapParsers.mapGroups(
                         f.readText("data/maps/map_groups.json") ?: throw MapLoadException("Não achei data/maps/map_groups.json.")
                     )
@@ -1670,6 +1677,305 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
             c.bitmap.setPixels(v.renderer.metatile(v.blocks[i] and 0x3FF), 0, 16, (x - c.bx) * 16, (y - c.by) * 16, 16, 16)
         }
         revision++
+    }
+
+    // ───────────────────────── Menu File ─────────────────────────
+
+    enum class FileOp { NEW_MAP, NEW_LAYOUT, NEW_TILESET, DUP_MAP, DUP_LAYOUT }
+
+    /** Janela do menu (botão hambúrguer) aberta. */
+    var menuOpen by mutableStateOf(false)
+
+    /** Formulário aberto (Novo mapa, Duplicar...), ou null. */
+    var fileOp by mutableStateOf<FileOp?>(null); private set
+    var fileBusy by mutableStateOf(false); private set
+    var fileError by mutableStateOf(""); private set
+
+    fun openFileOp(op: FileOp) {
+        endStroke()
+        fileError = ""
+        menuOpen = false
+        fileOp = op
+    }
+
+    fun closeFileOp() {
+        if (!fileBusy) fileOp = null
+    }
+
+    /** Grupo do mapa aberto (o padrão ao duplicar). */
+    val openGroup: String get() = groups.firstOrNull { g -> view?.name?.let { it in g.maps } == true }?.label ?: groups.firstOrNull()?.label.orEmpty()
+
+    /** Tilesets do mapa aberto, ou os primeiros da lista (padrão de um layout novo). */
+    fun defaultTilesets(): Pair<String, String> {
+        val l = view?.layout
+        return (l?.primary?.takeIf { it.isNotEmpty() } ?: tilesetNames.first.firstOrNull().orEmpty()) to
+            (l?.secondary?.takeIf { it.isNotEmpty() } ?: tilesetNames.second.firstOrNull().orEmpty())
+    }
+
+    /** Valores padrão do cabeçalho de um mapa novo (preferindo os neutros, senão o primeiro de cada lista do projeto). */
+    fun defaultHeader(): NewHeader {
+        val l = headerLists
+        fun pick(list: List<String>?, vararg prefer: String, fallback: String) =
+            prefer.firstOrNull { list?.contains(it) == true } ?: list?.firstOrNull() ?: fallback
+        return NewHeader(
+            pick(l?.songs, "MUS_DUMMY", fallback = "MUS_DUMMY"),
+            pick(l?.sections, "MAPSEC_NONE", fallback = "MAPSEC_NONE"),
+            pick(l?.weather, "WEATHER_SUNNY", "WEATHER_NONE", fallback = "WEATHER_NONE"),
+            pick(l?.types, "MAP_TYPE_TOWN", fallback = "MAP_TYPE_TOWN"),
+            pick(l?.battleScenes, "MAP_BATTLE_SCENE_NORMAL", fallback = "MAP_BATTLE_SCENE_NORMAL"),
+        )
+    }
+
+    /** Lê de novo map_groups.json, layouts.json e a lista de tilesets (depois de criar algo no projeto). */
+    private suspend fun reloadIndex(f: SafFiles) {
+        val r = withContext(Dispatchers.IO) {
+            val g = MapParsers.mapGroups(f.readText(ProjectOps.GROUPS) ?: throw MapLoadException("Não achei ${ProjectOps.GROUPS}."))
+            val l = MapParsers.layouts(f.readText(ProjectOps.LAYOUTS) ?: throw MapLoadException("Não achei ${ProjectOps.LAYOUTS}."))
+            val ld = TilesetLoader(f, cfg) // novo: o antigo guarda o headers.h de antes
+            Triple(g, l, ld to ld.names())
+        }
+        groups = r.first
+        layouts = r.second
+        layoutIds = r.second.keys.toList()
+        loader = r.third.first
+        tilesetNames = r.third.second
+    }
+
+    /** Roda [work] fora da tela, recarrega o índice do projeto e, se devolver o nome de um mapa, abre ele. */
+    private fun fileTask(done: String, work: (SafFiles) -> String?) {
+        val f = files ?: return
+        if (fileBusy) return
+        fileBusy = true
+        fileError = ""
+        viewModelScope.launch {
+            try {
+                val openAfter = withContext(Dispatchers.IO) { work(f) }
+                reloadIndex(f)
+                fileOp = null
+                toast(done)
+                if (openAfter != null) {
+                    expanded = expanded + groups.filter { openAfter in it.maps }.map { it.label }
+                    open(openAfter)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fileError = e.message ?: e.javaClass.simpleName
+            }
+            fileBusy = false
+        }
+    }
+
+    /** Mapa novo. [newLayout] cria um layout junto; senão usa o [layoutId] que já existe. */
+    fun createMap(name: String, group: String, header: NewHeader, newLayout: LayoutForm?, layoutId: String?) {
+        val raw = cfgRaw
+        val c = cfg
+        val gs = groups
+        val ls = layouts
+        fileTask("Mapa $name criado.") { f ->
+            val spec = newLayout?.let {
+                NewLayoutSpec(name + "_Layout", ProjectOps.layoutId(name), it.w, it.h, it.primary, it.secondary, name)
+            }
+            ProjectOps.createMap(f, gs, ls, name, group, header, spec, layoutId, c, raw)
+            name
+        }
+    }
+
+    fun createLayout(name: String, id: String, w: Int, h: Int, primary: String, secondary: String) {
+        val raw = cfgRaw
+        val c = cfg
+        val ls = layouts
+        fileTask("Layout $name criado.") { f ->
+            ProjectOps.createLayout(f, ls, NewLayoutSpec(name, id, w, h, primary, secondary), c, raw)
+            null
+        }
+    }
+
+    fun createTileset(name: String, secondary: Boolean, checkerboard: Boolean) {
+        val c = cfg
+        val existing = tilesetNames.first + tilesetNames.second
+        fileTask("Tileset $name criado.") { f ->
+            ProjectOps.createTileset(f, existing, name, secondary, c, checkerboard)
+            null
+        }
+    }
+
+    /** A cópia sai do map.json gravado (cabeçalho, conexões e eventos), então o mapa aberto precisa estar salvo. */
+    val canDuplicateMap: Boolean get() = view != null && !unsaved
+
+    fun duplicateMap(name: String, group: String, withLayout: Boolean) {
+        val v = view ?: return
+        val raw = cfgRaw
+        val c = cfg
+        val gs = groups
+        val ls = layouts
+        val src = v.name
+        val srcLayout = v.layout
+        val blocks = if (withLayout) ProjectOps.u16(v.blocks) else null
+        val border = if (withLayout) ProjectOps.u16(v.border) else null
+        fileTask("Mapa $name criado.") { f ->
+            ProjectOps.duplicateMap(f, gs, ls, src, name, group, withLayout, srcLayout, blocks, border, c, raw)
+            name
+        }
+    }
+
+    /** Duplica o layout do mapa aberto, já com as edições ainda não salvas. */
+    fun duplicateLayout(name: String, id: String) {
+        val v = view ?: return
+        val raw = cfgRaw
+        val c = cfg
+        val ls = layouts
+        val src = v.layout
+        val blocks = ProjectOps.u16(v.blocks)
+        val border = ProjectOps.u16(v.border)
+        fileTask("Layout $name criado.") { f ->
+            ProjectOps.duplicateLayout(f, ls, src, name, id, blocks, border, c, raw)
+            null
+        }
+    }
+
+    // ───────────── Exportar imagem do mapa ─────────────
+
+    /**
+     * Desenho do mapa aberto (com as edições). Com [stitched], os mapas ligados por conexões
+     * (cima, baixo, esquerda, direita) aparecem inteiros ao redor, nas posições das conexões.
+     */
+    private fun renderImage(stitched: Boolean): Bitmap {
+        val v = view ?: throw MapLoadException("Abra um mapa primeiro.")
+        class Piece(val draw: (Canvas, Int, Int) -> Unit)
+        val pieces = ArrayList<Piece>()
+        for (c in v.chunks) {
+            pieces.add(Piece { cv, ox, oy -> cv.drawBitmap(c.bitmap, (ox + c.bx * 16).toFloat(), (oy + c.by * 16).toFloat(), null) })
+        }
+        val mw = v.layout.width * 16
+        val mh = v.layout.height * 16
+        var minX = 0
+        var minY = 0
+        var maxX = mw
+        var maxY = mh
+        if (stitched) {
+            fun key(s: String) = s.uppercase().filter { it.isLetterOrDigit() }
+            val names = groups.flatMap { it.maps }.associateBy { key(it) }
+            val list = connsByMap[v.name] ?: MapParsers.connections(mapJson(v.name))
+            for (c in list) {
+                val dir = c.direction.lowercase()
+                if (dir !in setOf("up", "down", "left", "right")) continue
+                val other = names[key(c.mapId.removePrefix("MAP_"))] ?: continue
+                val l = try { layoutOf(other, mapJson(other)) } catch (e: Exception) { continue }
+                val pw = l.width * 16
+                val ph = l.height * 16
+                val nx = when (dir) { "left" -> -pw; "right" -> mw; else -> c.offset * 16 }
+                val ny = when (dir) { "up" -> -ph; "down" -> mh; else -> c.offset * 16 }
+                val chunks = sessionOf(l).renderer.renderMap(l.width, l.height, blocksOf(l))
+                for (ch in chunks) {
+                    pieces.add(Piece { cv, sx, sy ->
+                        cv.drawBitmap(ch.pixels, 0, ch.wPx, nx + ch.bx * 16 + sx, ny + ch.by * 16 + sy, ch.wPx, ch.hPx, true, null)
+                    })
+                }
+                minX = minOf(minX, nx); minY = minOf(minY, ny)
+                maxX = maxOf(maxX, nx + pw); maxY = maxOf(maxY, ny + ph)
+            }
+        }
+        val w = maxX - minX
+        val h = maxY - minY
+        if (w.toLong() * h > 48_000_000L) throw MapLoadException("A imagem seria grande demais (${w}×${h}).")
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val cv = Canvas(bmp)
+        for (p in pieces) p.draw(cv, -minX, -minY)
+        return bmp
+    }
+
+    /** Nome sugerido do arquivo de imagem. */
+    fun exportName(stitched: Boolean) = (view?.name ?: "map") + (if (stitched) "_stitched" else "") + ".png"
+
+    fun exportImage(out: Uri, stitched: Boolean) {
+        if (view == null) return
+        endStroke()
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val bmp = renderImage(stitched)
+                    try {
+                        val st = getApplication<Application>().contentResolver.openOutputStream(out, "wt")
+                            ?: throw MapLoadException("Não consegui gravar a imagem.")
+                        st.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+                toast("Imagem salva.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Erro ao exportar: ${e.message}")
+            }
+        }
+    }
+
+    // ───────────────────────── Editor de tileset (só visualização) ─────────────────────────
+
+    var tsOpen by mutableStateOf(false); private set
+    var tsData by mutableStateOf<TilesetEditorData?>(null); private set
+    var tsError by mutableStateOf(""); private set
+
+    /** Abre o Tileset Editor com os tilesets (primário e secundário) do mapa aberto. */
+    fun openTilesetEditor() {
+        val v = view
+        val f = files
+        val ld = loader
+        menuOpen = false
+        if (v == null || f == null || ld == null) {
+            toast("Abra um mapa primeiro.")
+            return
+        }
+        endStroke()
+        tsOpen = true
+        tsData = null
+        tsError = ""
+        val raw = cfgRaw
+        val c = cfg
+        val p = v.layout.primary
+        val s = v.layout.secondary
+        viewModelScope.launch {
+            try {
+                tsData = withContext(Dispatchers.IO) { TilesetEditorData.load(f, c, raw, ld, p, s) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                tsError = e.message ?: e.javaClass.simpleName
+            }
+        }
+    }
+
+    var tsSaving by mutableStateOf(false); private set
+
+    /** Grava o tileset editado (metatiles, atributos e rótulos) e redesenha o mapa aberto com ele. */
+    fun saveTilesetEditor(onDone: () -> Unit = {}) {
+        val d = tsData ?: return
+        val f = files ?: return
+        val ld = loader ?: return
+        if (tsSaving) return
+        tsSaving = true
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { d.save(f, ld) }
+                synchronized(sessions) { sessions.clear() }
+                loader = TilesetLoader(f, cfg)
+                if (view != null && selected.isNotEmpty()) open(selected)
+                toast("Tileset salvo.")
+                onDone()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Erro ao salvar: ${e.message}")
+            }
+            tsSaving = false
+        }
+    }
+
+    fun closeTilesetEditor() {
+        tsOpen = false
+        tsData = null
     }
 
     private fun bitmap(px: IntArray, w: Int, h: Int): ImageBitmap =
