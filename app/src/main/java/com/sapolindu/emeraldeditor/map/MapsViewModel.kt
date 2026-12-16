@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -2063,6 +2064,95 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
     fun closeTilesetEditor() {
         tsOpen = false
         tsData = null
+    }
+
+    // ───────────────────────── Editor de scripts do mapa ─────────────────────────
+    // Mostra e edita o data/maps/<Mapa>/scripts.pory inteiro (o do PC mostra só um evento). O texto
+    // editado fica aqui (e não na tela) para sobreviver à troca de orientação da activity.
+
+    var scriptsOpen by mutableStateOf(false); private set
+    var scriptsLoading by mutableStateOf(false); private set
+    var scriptsError by mutableStateOf(""); private set
+    var scriptsInfo by mutableStateOf(""); private set
+    var scriptsPath by mutableStateOf(""); private set
+    var scriptsField by mutableStateOf(TextFieldValue("")); private set
+    private var scriptsOriginal = ""
+    private var scriptsCrlf = false
+
+    val scriptsDirty: Boolean get() = scriptsOpen && scriptsError.isEmpty() && !scriptsLoading && scriptsField.text != scriptsOriginal
+
+    fun onScriptsEdit(v: TextFieldValue) { scriptsField = v }
+
+    fun openMapScripts() {
+        val v = view
+        val f = files
+        menuOpen = false
+        if (v == null || f == null) {
+            toast("Abra um mapa primeiro.")
+            return
+        }
+        endStroke()
+        val path = "data/maps/${v.name}/scripts.pory"
+        scriptsOpen = true
+        scriptsLoading = true
+        scriptsError = ""
+        scriptsInfo = ""
+        scriptsPath = path
+        scriptsField = TextFieldValue("")
+        scriptsOriginal = ""
+        viewModelScope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) { f.readText(path) }
+                if (raw == null) {
+                    scriptsError = "Este mapa não tem $path."
+                } else {
+                    scriptsCrlf = raw.contains("\r\n")
+                    scriptsOriginal = raw.replace("\r\n", "\n")
+                    scriptsField = TextFieldValue(scriptsOriginal)
+                    scriptsInfo = "${v.name}  -  ${scriptsOriginal.count { it == '\n' } + 1} linhas"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                scriptsError = "Erro ao ler $path: ${e.message}"
+            } finally {
+                scriptsLoading = false
+            }
+        }
+    }
+
+    fun closeMapScripts() {
+        scriptsOpen = false
+        scriptsField = TextFieldValue("")
+        scriptsOriginal = ""
+        scriptsError = ""
+        scriptsInfo = ""
+    }
+
+    /** Grava o scripts.pory (guarda o conteúdo anterior em scripts.pory.bak). O .inc NÃO é regenerado. */
+    fun saveMapScripts(onDone: () -> Unit = {}) {
+        val f = files ?: return
+        if (!scriptsDirty) { onDone(); return }
+        val path = scriptsPath
+        val text = scriptsField.text
+        val crlf = scriptsCrlf
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val old = f.readBytes(path)
+                    if (old != null) f.writeBytes("$path.bak", old)
+                    f.writeBytes(path, (if (crlf) text.replace("\n", "\r\n") else text).toByteArray(Charsets.UTF_8))
+                }
+                scriptsOriginal = text
+                scriptsInfo = "Salvo em scripts.pory (backup: scripts.pory.bak). O .inc não foi atualizado."
+                onDone()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                scriptsInfo = "Erro ao salvar: ${e.message}"
+                toast("Erro ao salvar o script: ${e.message}")
+            }
+        }
     }
 
     private fun bitmap(px: IntArray, w: Int, h: Int): ImageBitmap =

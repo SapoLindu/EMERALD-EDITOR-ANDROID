@@ -58,6 +58,7 @@ fun MapsMenuHost(vm: MapsViewModel) {
         }
     }
     if (vm.tsOpen) TilesetEditorDialog(vm)
+    if (vm.scriptsOpen) MapScriptsDialog(vm)
     when (vm.fileOp) {
         FileOp.NEW_MAP -> NewMapForm(vm)
         FileOp.NEW_LAYOUT -> NewLayoutForm(vm)
@@ -102,7 +103,7 @@ private fun MenuWindow(vm: MapsViewModel, onExport: (stitched: Boolean) -> Unit)
                 Section("Tools")
                 Item("Edit Tileset") { vm.openTilesetEditor() }
                 Item("World Map Editor (em breve)") { soon() }
-                Item("Map Scripts Editor (em breve)") { soon() }
+                Item("Map Scripts Editor", hasMap) { vm.openMapScripts() }
             }
         }
     }
