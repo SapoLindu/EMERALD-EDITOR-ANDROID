@@ -2017,6 +2017,49 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Importa um .pal JASC de 16 cores na paleta [pal] (só grava ao Salvar). */
+    fun importTilesetPalette(pal: Int, uri: Uri, onDone: () -> Unit) {
+        val d = tsData ?: return
+        viewModelScope.launch {
+            try {
+                val text = withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { String(it.readBytes()) }
+                }
+                val colors = text?.let { com.sapolindu.emeraldeditor.ow.parseJasc(it.removePrefix("\uFEFF")) }
+                if (colors == null || colors.size != 16) {
+                    toast("Use um .pal JASC com 16 cores.")
+                    return@launch
+                }
+                d.setPalette(pal, colors)
+                toast("Paleta importada. Salve para gravar no projeto.")
+                onDone()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Erro ao importar: ${e.message}")
+            }
+        }
+    }
+
+    fun exportTilesetPalette(pal: Int, out: Uri) {
+        val d = tsData ?: return
+        val bytes = d.exportPalette(pal).toByteArray()
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val st = getApplication<Application>().contentResolver.openOutputStream(out, "wt")
+                        ?: throw MapLoadException("Não consegui gravar a paleta.")
+                    st.use { it.write(bytes) }
+                }
+                toast("Paleta exportada.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Erro ao exportar: ${e.message}")
+            }
+        }
+    }
+
     fun closeTilesetEditor() {
         tsOpen = false
         tsData = null

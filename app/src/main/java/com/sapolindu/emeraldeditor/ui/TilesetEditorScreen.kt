@@ -110,7 +110,7 @@ fun TilesetEditorDialog(vm: MapsViewModel) {
     var importSec by remember { mutableStateOf(false) }
     var exportSec by remember { mutableStateOf(false) }
     var countDialog by remember { mutableStateOf(false) }
-    var palNote by remember { mutableStateOf(false) }
+    var palOpen by rememberSaveable { mutableStateOf(false) }
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importTilesetTiles(importSec, uri) { rev++ }
     }
@@ -122,7 +122,9 @@ fun TilesetEditorDialog(vm: MapsViewModel) {
     // lê o rev para a barra redesenhar depois de cada edição
     @Suppress("UNUSED_VARIABLE") val touch = rev
     val tryClose = {
-        if (d != null && d.dirty) confirmClose = true else vm.closeTilesetEditor()
+        // o "voltar" fecha primeiro o editor de paleta
+        if (palOpen) palOpen = false
+        else if (d != null && d.dirty) confirmClose = true else vm.closeTilesetEditor()
     }
     Dialog(onDismissRequest = tryClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
@@ -155,7 +157,9 @@ fun TilesetEditorDialog(vm: MapsViewModel) {
                                 DropdownMenuItem(text = { Text("Change Number of Metatiles…") }, onClick = { fileMenu = false; countDialog = true })
                                 HorizontalDivider()
                                 MenuLabel("Tools")
-                                DropdownMenuItem(text = { Text("Palette Editor") }, onClick = { fileMenu = false; palNote = true })
+                                DropdownMenuItem(text = { Text("Palette Editor") }, onClick = {
+                                    fileMenu = false; pal = pal.coerceIn(0, TilesetEditorData.PALETTES_TOTAL - 1); palOpen = true
+                                })
                             }
                         }
                     }
@@ -205,10 +209,13 @@ fun TilesetEditorDialog(vm: MapsViewModel) {
                             }
                         }
                     }
-                    TextButton(onClick = tryClose) { Text("Fechar") }
+                    TextButton(onClick = { palOpen = false; tryClose() }) { Text("Fechar") }
                 }
                 when {
-                    d != null -> TilesetEditorBody(d, rev, { rev++ }, meta, { meta = it }, pal, { pal = it }, TsView(metaGrid, layerGrid, divider, horizontal, unused))
+                    d != null -> TilesetEditorBody(d, rev, { rev++ }, meta, { meta = it }, pal, { pal = it }, TsView(metaGrid, layerGrid, divider, horizontal, unused),
+                        if (!palOpen) null else { m ->
+                            PaletteEditorPane(vm, d, rev, { rev++ }, pal, { pal = it }, { palOpen = false }, m)
+                        })
                     vm.tsError.isNotEmpty() -> Text(vm.tsError, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
                     else -> Text("Carregando…", modifier = Modifier.padding(16.dp))
                 }
@@ -226,14 +233,6 @@ fun TilesetEditorDialog(vm: MapsViewModel) {
             } else if (meta >= d.primaryMetatileCount) meta = d.primaryMetatileCount - 1
             rev++
         }, { countDialog = false })
-    }
-    if (palNote) {
-        AlertDialog(
-            onDismissRequest = { palNote = false },
-            title = { Text("Palette Editor") },
-            text = { Text("Ainda sem lógica: esta ferramenta será feita numa próxima etapa.") },
-            confirmButton = { TextButton(onClick = { palNote = false }) { Text("OK") } },
-        )
     }
     if (confirmClose) {
         AlertDialog(
@@ -318,7 +317,10 @@ private fun zoomScale(v: Float) = 3.0.pow((v - 30f) / 30.0).toFloat()
 private val LAYER_TYPES = listOf("Normal - Middle/Top", "Covered - Bottom/Middle", "Split - Bottom/Top")
 
 @Composable
-private fun TilesetEditorBody(d: TilesetEditorData, rev: Int, bump: () -> Unit, meta: Int, setMeta: (Int) -> Unit, pal: Int, setPal: (Int) -> Unit, v: TsView) {
+private fun TilesetEditorBody(d: TilesetEditorData, rev: Int, bump: () -> Unit, meta: Int, setMeta: (Int) -> Unit, pal: Int, setPal: (Int) -> Unit, v: TsView,
+    /** Editor de paleta aberto: ocupa o lugar dos metatiles e das propriedades. */
+    paletteEditor: (@Composable (Modifier) -> Unit)? = null,
+) {
     var tile by rememberSaveable { mutableIntStateOf(0) }
     var xFlip by rememberSaveable { mutableStateOf(false) }
     var yFlip by rememberSaveable { mutableStateOf(false) }
@@ -340,7 +342,7 @@ private fun TilesetEditorBody(d: TilesetEditorData, rev: Int, bump: () -> Unit, 
     val wide = LocalConfiguration.current.screenWidthDp >= 600
 
     Column(Modifier.fillMaxSize()) {
-        if (!wide) {
+        if (!wide && paletteEditor == null) {
             Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)) {
                 listOf("Metatiles", "Edição", "Tiles").forEachIndexed { i, t ->
                     Box(
@@ -381,7 +383,22 @@ private fun TilesetEditorBody(d: TilesetEditorData, rev: Int, bump: () -> Unit, 
                     v, m,
                 )
             }
-            if (wide) {
+            if (paletteEditor != null) {
+                if (wide) {
+                    Row(Modifier.fillMaxSize()) {
+                        paletteEditor(Modifier.weight(2.25f).fillMaxHeight())
+                        VerticalRule()
+                        tiles(Modifier.weight(1f).fillMaxHeight())
+                    }
+                } else {
+                    // tela estreita: paleta em cima, tiles embaixo para ver a cor mudando
+                    Column(Modifier.fillMaxSize()) {
+                        paletteEditor(Modifier.weight(1.6f).fillMaxWidth())
+                        HorizontalDivider()
+                        tiles(Modifier.weight(1f).fillMaxWidth())
+                    }
+                }
+            } else if (wide) {
                 Row(Modifier.fillMaxSize()) {
                     metatiles(Modifier.weight(1f).fillMaxHeight())
                     VerticalRule()

@@ -2,6 +2,7 @@ package com.sapolindu.emeraldeditor.map
 
 import com.sapolindu.emeraldeditor.ow.OwIndexed
 import com.sapolindu.emeraldeditor.ow.encodePng4
+import com.sapolindu.emeraldeditor.ow.palText
 
 /** Atributos de um metatile, já separados pelas máscaras do projeto (nomes = constantes do decomp). */
 class MetatileInfo(
@@ -69,6 +70,11 @@ class TilesetEditorData(
     private var origAttrP = attrP.copyOf()
     private var origAttrS = attrS.copyOf()
 
+    private var origPalsP = copyPals(primary.palettes)
+    private var origPalsS = copyPals(secondary.palettes)
+
+    private fun copyPals(l: List<IntArray?>): List<IntArray?> = l.map { it?.copyOf() }
+
     class Masks(val behavior: Long, val terrain: Long, val encounter: Long, val layer: Long, val bytes: Int)
 
     var renderer = MapRenderer(cfg, primary, secondary)
@@ -85,13 +91,15 @@ class TilesetEditorData(
         const val TILES_TOTAL = 1024
         const val TILE_COLS = 16
         const val METATILE_COLS = 8
+        /** Paletas de fundo que os tilesets usam (0..12). */
+        const val PALETTES_TOTAL = 13
         private const val INVALID = 0xFFFF00FF.toInt()
 
         fun load(f: ProjectFiles, cfg: ProjectCfg, cfgRaw: String?, loader: TilesetLoader, pLabel: String, sLabel: String): TilesetEditorData {
             val p0 = loader.load(pLabel, false)
             val s0 = loader.load(sLabel, true)
-            val p = p0.withMetatiles(p0.metatiles.copyOf())
-            val s = s0.withMetatiles(s0.metatiles.copyOf())
+            val p = p0.withMetatiles(p0.metatiles.copyOf()).withPalettes(p0.palettes.map { it?.copyOf() })
+            val s = s0.withMetatiles(s0.metatiles.copyOf()).withPalettes(s0.palettes.map { it?.copyOf() })
             val kv = HashMap<String, String>()
             cfgRaw?.lineSequence()?.forEach { l ->
                 val k = l.substringBefore('=', "").trim()
@@ -264,7 +272,9 @@ class TilesetEditorData(
     // ───────────── edição ─────────────
 
     private class Snap(val id: Int, val tiles: IntArray, val attr: Long, val label: String)
-    private class Op(val before: Snap, val after: Snap)
+    private sealed class Op
+    private class MetaOp(val before: Snap, val after: Snap) : Op()
+    private class PalOp(val pal: Int, val before: IntArray, var after: IntArray) : Op()
 
     private val undoStack = ArrayList<Op>()
     private val redoStack = ArrayList<Op>()
@@ -304,9 +314,13 @@ class TilesetEditorData(
         renderer.invalidate(id)
         if (before.tiles.contentEquals(after.tiles) && before.attr == after.attr && before.label == after.label) return false
         if (undoStack.size < savedSize) savedSize = -1 // o estado salvo ficou inalcançável
-        undoStack.add(Op(before, after))
-        redoStack.clear()
+        push(MetaOp(before, after))
         return true
+    }
+
+    private fun push(op: Op) {
+        undoStack.add(op)
+        redoStack.clear()
     }
 
     /** Põe [raw] (tile | giro | paleta) na posição [index] (0 até tilesPerMetatile-1) do metatile. */
@@ -370,20 +384,73 @@ class TilesetEditorData(
         return null
     }
 
-    /** Desfaz a última edição; devolve o metatile afetado (ou null). */
+    /** Desfaz a última edição; devolve o metatile afetado (null se não houve ou se foi na paleta). */
     fun undo(): Int? {
         val op = undoStack.removeLastOrNull() ?: return null
-        restore(op.before)
         redoStack.add(op)
-        return op.before.id
+        return when (op) {
+            is MetaOp -> { restore(op.before); op.before.id }
+            is PalOp -> { writePalette(op.pal, op.before); null }
+        }
     }
 
     fun redo(): Int? {
         val op = redoStack.removeLastOrNull() ?: return null
-        restore(op.after)
         undoStack.add(op)
-        return op.after.id
+        return when (op) {
+            is MetaOp -> { restore(op.after); op.after.id }
+            is PalOp -> { writePalette(op.pal, op.after); null }
+        }
     }
+
+    // ───────────── paletas ─────────────
+
+    /** Se a paleta [p] pertence ao tileset primário (senão, ao secundário). */
+    fun isPrimaryPalette(p: Int) = p < cfg.primaryPals
+
+    /** Cópia das 16 cores (ARGB) da paleta [p]. */
+    fun paletteColors(p: Int): IntArray = palette(p).copyOf()
+
+    private fun writePalette(p: Int, colors: IntArray) {
+        val ts = if (isPrimaryPalette(p)) primary else secondary
+        val list = ts.palettes.toMutableList()
+        while (list.size <= p) list.add(null)
+        list[p] = colors.copyOf()
+        val next = ts.withPalettes(list)
+        if (isPrimaryPalette(p)) primary = next else secondary = next
+        renderer = MapRenderer(cfg, primary, secondary)
+    }
+
+    /**
+     * Troca a paleta [p] inteira. Com [merge], junta com a última edição da mesma paleta, para um arraste
+     * de barra contar como um passo só no desfazer. Devolve false se nada mudou.
+     */
+    fun setPalette(p: Int, colors: IntArray, merge: Boolean = false): Boolean {
+        if (p !in 0 until PALETTES_TOTAL || colors.size != 16) return false
+        val before = paletteColors(p)
+        val after = IntArray(16) { colors[it] or (0xFF shl 24) }
+        if (before.contentEquals(after)) return false
+        writePalette(p, after)
+        val last = undoStack.lastOrNull()
+        if (merge && last is PalOp && last.pal == p) {
+            last.after = after
+            redoStack.clear()
+        } else {
+            if (undoStack.size < savedSize) savedSize = -1
+            push(PalOp(p, before, after))
+        }
+        return true
+    }
+
+    fun setPaletteColor(p: Int, index: Int, color: Int, merge: Boolean = false): Boolean {
+        if (index !in 0 until 16) return false
+        val c = paletteColors(p)
+        c[index] = color
+        return setPalette(p, c, merge)
+    }
+
+    /** Texto JASC-PAL da paleta [p]. */
+    fun exportPalette(p: Int): String = palText(paletteColors(p))
 
     // ───────────── áreas de tiles 8×8 ─────────────
 
@@ -551,6 +618,8 @@ class TilesetEditorData(
         if (!secondary.metatiles.contentEquals(origMetaS)) f.writeBytes(loader.metatilesPath(secondaryLabel, true), u16(secondary.metatiles))
         if (!attrP.contentEquals(origAttrP)) f.writeBytes(loader.attributesPath(primaryLabel, false), attrP)
         if (!attrS.contentEquals(origAttrS)) f.writeBytes(loader.attributesPath(secondaryLabel, true), attrS)
+        savePalettes(f, loader, primaryLabel, false, primary.palettes, origPalsP)
+        savePalettes(f, loader, secondaryLabel, true, secondary.palettes, origPalsS)
         val ids = (labels.keys + origLabels.keys).filter { labels[it].orEmpty() != origLabels[it].orEmpty() }
         if (ids.isNotEmpty()) {
             val path = "include/constants/metatile_labels.h"
@@ -563,10 +632,22 @@ class TilesetEditorData(
         origAttrP = attrP.copyOf()
         origAttrS = attrS.copyOf()
         origLabels = HashMap(labels)
+        origPalsP = copyPals(primary.palettes)
+        origPalsS = copyPals(secondary.palettes)
         savedSize = undoStack.size
         tilesChangedP = false
         tilesChangedS = false
         structDirty = false
+    }
+
+    /** Regrava só os .pal que mudaram. */
+    private fun savePalettes(f: ProjectStore, loader: TilesetLoader, label: String, sec: Boolean, now: List<IntArray?>, orig: List<IntArray?>) {
+        val paths = loader.palettePaths(label, sec)
+        now.forEachIndexed { i, c ->
+            if (c == null || c.contentEquals(orig.getOrNull(i))) return@forEachIndexed
+            val path = paths.getOrNull(i) ?: throw MapLoadException("Não achei o caminho da paleta $i de $label.")
+            f.writeBytes(path, palText(c).toByteArray())
+        }
     }
 
     /** Troca, remove ou cria a linha #define do rótulo do metatile [id], sem mexer no resto do arquivo. */

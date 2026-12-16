@@ -183,6 +183,9 @@ class Tileset(
     /** Cópia com outra imagem de tiles (índices 0..15, [w]×[h] px) e a mesma lista de metatiles. */
     fun withTiles(w: Int, h: Int, px: IntArray, plte: IntArray) = Tileset(label, w, h, px, palettes, metatiles, tilesPerMetatile, plte)
 
+    /** Cópia com outra lista de paletas (o editor de paleta não pode mexer no cache do mapa). */
+    fun withPalettes(p: List<IntArray?>) = Tileset(label, tilesW, tilesH, tilePx, p, metatiles, tilesPerMetatile, tilesPlte)
+
     /** Índice de cor (0..15) de cada pixel do tiles.png, para gravar a imagem. */
     fun indexBytes() = ByteArray(tilePx.size) { (tilePx[it] and 0xF).toByte() }
 
@@ -238,17 +241,14 @@ class TilesetLoader(private val files: ProjectFiles, private val cfg: ProjectCfg
             stripped.replace(Regex("([a-z])([A-Z0-9])"), "$1_$2").lowercase()
 
         val tilesSym = members["tiles"]
-        val palsSym = members["palettes"]
         val metaSym = members["metatiles"]
 
         var tilesPath = tilesSym?.let { incbin(graphics, it) }
-        val palPaths = palsSym?.let { incbinArray(graphics, it) } ?: emptyList()
         var metaPath = metaSym?.let { incbin(metatilesH, it) }
 
         tilesPath = if (tilesPath != null) swapExt(tilesPath, "png") else "$dir/tiles.png"
         metaPath = metaPath ?: "$dir/metatiles.bin"
-        val palFiles = if (palPaths.isNotEmpty()) palPaths.map { swapExt(it, "pal") }
-        else (0 until 16).map { "$dir/palettes/%02d.pal".format(it) }
+        val palFiles = palettePaths(label, secondary)
 
         val pngBytes = files.readBytes(tilesPath)
             ?: throw MapLoadException("Não achei $tilesPath (tileset $label).")
@@ -287,6 +287,13 @@ class TilesetLoader(private val files: ProjectFiles, private val cfg: ProjectCfg
     /** Caminho do tiles.png do tileset. */
     fun tilesPath(label: String, secondary: Boolean): String =
         member(label, "tiles")?.let { incbin(graphics, it) }?.let { swapExt(it, "png") } ?: (dirOf(label, secondary) + "/tiles.png")
+
+    /** Caminhos dos .pal do tileset, na ordem das paletas. */
+    fun palettePaths(label: String, secondary: Boolean): List<String> {
+        val found = member(label, "palettes")?.let { incbinArray(graphics, it) }.orEmpty()
+        return if (found.isNotEmpty()) found.map { swapExt(it, "pal") }
+        else (0 until 16).map { dirOf(label, secondary) + "/palettes/%02d.pal".format(it) }
+    }
 
     /** metatile_attributes.bin do tileset (bytes crus), ou null se não achar. */
     fun attributes(label: String, secondary: Boolean): ByteArray? = files.readBytes(attributesPath(label, secondary))
