@@ -1,5 +1,8 @@
 package com.sapolindu.emeraldeditor.map
 
+import com.sapolindu.emeraldeditor.ow.OwIndexed
+import com.sapolindu.emeraldeditor.ow.encodePng4
+
 /** Atributos de um metatile, já separados pelas máscaras do projeto (nomes = constantes do decomp). */
 class MetatileInfo(
     val raw: Long,
@@ -10,6 +13,24 @@ class MetatileInfo(
     val layerType: Int,
     val label: String,
 )
+
+/**
+ * Área de tiles 8×8 selecionada, linha a linha. [fromSheet]: veio do seletor de tiles e [cells] são só ids;
+ * senão veio de um metatile e [cells] são valores crus (tile | giro | paleta).
+ */
+class TsStamp(val w: Int, val h: Int, val cells: IntArray, val fromSheet: Boolean) {
+    /** Valores crus prontos para colar. Só o bloco do seletor usa a paleta e os giros dos controles. */
+    fun oriented(pal: Int, xFlip: Boolean, yFlip: Boolean): TsStamp {
+        if (!fromSheet) return this
+        val bits = (if (xFlip) 1 shl 10 else 0) or (if (yFlip) 1 shl 11 else 0) or (pal shl 12)
+        val out = IntArray(w * h) { i ->
+            val x = if (xFlip) w - 1 - i % w else i % w
+            val y = if (yFlip) h - 1 - i / w else i / w
+            cells[y * w + x] or bits
+        }
+        return TsStamp(w, h, out, false)
+    }
+}
 
 /** Campos de atributo de um metatile que o editor muda. */
 enum class AttrField { BEHAVIOR, TERRAIN, ENCOUNTER, LAYER }
@@ -23,16 +44,24 @@ class TilesetEditorData(
     val cfg: ProjectCfg,
     val primaryLabel: String,
     val secondaryLabel: String,
-    val primary: Tileset,
-    val secondary: Tileset,
-    private val attrP: ByteArray,
-    private val attrS: ByteArray,
+    primary0: Tileset,
+    secondary0: Tileset,
+    private var attrP: ByteArray,
+    private var attrS: ByteArray,
     private val masks: Masks,
     private val behaviors: Map<Int, String>,
     private val terrains: Map<Int, String>,
     private val encounters: Map<Int, String>,
     labels0: Map<Int, String>,
 ) {
+    var primary: Tileset = primary0
+        private set
+    var secondary: Tileset = secondary0
+        private set
+    /** Mudou algo que o desfazer não cobre (imagem de tiles, quantidade de metatiles). */
+    private var structDirty = false
+    private var tilesChangedP = false
+    private var tilesChangedS = false
     private val labels = HashMap(labels0)
     private var origLabels: Map<Int, String> = HashMap(labels0)
     private var origMetaP = primary.metatiles.copyOf()
@@ -42,7 +71,8 @@ class TilesetEditorData(
 
     class Masks(val behavior: Long, val terrain: Long, val encounter: Long, val layer: Long, val bytes: Int)
 
-    val renderer = MapRenderer(cfg, primary, secondary)
+    var renderer = MapRenderer(cfg, primary, secondary)
+        private set
     val primaryMetatiles: Int get() = cfg.primaryMetatiles
     val totalMetatiles: Int get() = cfg.primaryMetatiles + secondary.metatileCount
     val layersPerMetatile: Int get() = cfg.tilesPerMetatile / 4
@@ -78,16 +108,8 @@ class TilesetEditorData(
                 mask("metatile_behavior_mask", 0xFF), mask("metatile_terrain_type_mask", 0),
                 mask("metatile_encounter_type_mask", 0), mask("metatile_layer_type_mask", 0xF000), 2,
             )
-            fun defs(path: String, prefix: String): Map<Int, String> {
-                val out = LinkedHashMap<Int, String>()
-                val text = f.readText(path) ?: return out
-                Regex("(?m)^[ \\t]*#[ \\t]*define[ \\t]+(" + Regex.escape(prefix) + "\\w*)[ \\t]+(0x[0-9A-Fa-f]+|\\d+)").findAll(text).forEach {
-                    val v = it.groupValues[2]
-                    val n = (if (v.startsWith("0x", true)) v.substring(2).toLongOrNull(16) else v.toLongOrNull())?.toInt() ?: return@forEach
-                    out.putIfAbsent(n, it.groupValues[1])
-                }
-                return out
-            }
+            fun defs(path: String, prefix: String): Map<Int, String> =
+                f.readText(path)?.let { CDefines.read(it, prefix) } ?: emptyMap()
             val labels = HashMap<Int, String>()
             val text = f.readText("include/constants/metatile_labels.h")
             if (text != null) {
@@ -250,7 +272,7 @@ class TilesetEditorData(
 
     val canUndo: Boolean get() = undoStack.isNotEmpty()
     val canRedo: Boolean get() = redoStack.isNotEmpty()
-    val dirty: Boolean get() = undoStack.size != savedSize
+    val dirty: Boolean get() = undoStack.size != savedSize || structDirty
 
     private fun valid(id: Int) = id in 0 until totalMetatiles && metatileTiles(id).isNotEmpty()
 
@@ -333,11 +355,6 @@ class TilesetEditorData(
         return setField(id, f, v)
     }
 
-    fun setRaw(id: Int, raw: Long): Boolean {
-        val limit = if (masks.bytes >= 8) -1L else (1L shl (8 * masks.bytes)) - 1
-        return commit(id) { writeAttr(id, raw and limit) }
-    }
-
     private fun baseOf(id: Int) = if (id < cfg.primaryMetatiles) primaryLabel else secondaryLabel
 
     /** Muda o rótulo (METATILE_<Tileset>_<rótulo>); vazio remove. Devolve a mensagem de erro, ou null se deu certo. */
@@ -368,7 +385,57 @@ class TilesetEditorData(
         return op.after.id
     }
 
-    // ───────────── copiar / colar ─────────────
+    // ───────────── áreas de tiles 8×8 ─────────────
+
+    /** Colunas e linhas (em tiles) da vista das camadas. */
+    fun layerCols(horizontal: Boolean): Int = if (horizontal) 2 * layersPerMetatile else 2
+    fun layerRows(horizontal: Boolean): Int = if (horizontal) 2 else 2 * layersPerMetatile
+
+    /** Copia o retângulo de células (limites inclusos) da vista das camadas, com paleta e giros de cada tile. */
+    fun copyArea(id: Int, horizontal: Boolean, col: Int, row: Int, w: Int, h: Int): TsStamp? {
+        if (!valid(id)) return null
+        val tiles = metatileTiles(id)
+        return TsStamp(w, h, IntArray(w * h) { tiles[layerCellIndex(col + it % w, row + it / w, horizontal)] }, false)
+    }
+
+    /** Bloco [w]×[h] do seletor de tiles (16 colunas). Paleta e giros entram na hora de colar. */
+    fun tileArea(col: Int, row: Int, w: Int, h: Int): TsStamp =
+        TsStamp(w, h, IntArray(w * h) { (row + it / w) * TILE_COLS + col + it % w }, true)
+
+    /**
+     * Cola [s] no metatile a partir da célula tocada, puxando para dentro se passar da borda.
+     * Conta como uma única edição no desfazer.
+     */
+    fun pasteArea(id: Int, horizontal: Boolean, col: Int, row: Int, s: TsStamp): Boolean {
+        val cols = layerCols(horizontal)
+        val rows = layerRows(horizontal)
+        if (!valid(id) || s.w > cols || s.h > rows) return false
+        val c0 = col.coerceIn(0, cols - s.w)
+        val r0 = row.coerceIn(0, rows - s.h)
+        val tiles = metatileTiles(id)
+        for (i in s.cells.indices) tiles[layerCellIndex(c0 + i % s.w, r0 + i / s.w, horizontal)] = s.cells[i] and 0xFFFF
+        return commit(id) { writeTiles(id, tiles) }
+    }
+
+    /** Imagem da área (w*8 × h*8 px), a partir de valores crus de 16 bits. */
+    fun stampImage(s: TsStamp): IntArray {
+        val width = s.w * 8
+        val out = IntArray(width * s.h * 8)
+        s.cells.forEachIndexed { i, r ->
+            val px = tilePixels(r and 0x3FF, (r shr 12) and 15, (r shr 10) and 1 == 1, (r shr 11) and 1 == 1)
+            for (y in 0 until 8) System.arraycopy(px, y * 8, out, (i / s.w * 8 + y) * width + i % s.w * 8, 8)
+        }
+        return out
+    }
+
+    private fun writeTiles(id: Int, tiles: IntArray) {
+        val inPrimary = id < cfg.primaryMetatiles
+        val ts = if (inPrimary) primary else secondary
+        val local = if (inPrimary) id else id - cfg.primaryMetatiles
+        System.arraycopy(tiles, 0, ts.metatiles, local * cfg.tilesPerMetatile, cfg.tilesPerMetatile)
+    }
+
+    // ───────────── copiar / colar metatile inteiro ─────────────
 
     /** Metatile copiado: tiles e atributos (o rótulo não vai junto, como no PC). */
     class Clip(val tiles: IntArray, val attr: Long)
@@ -395,6 +462,79 @@ class TilesetEditorData(
         writeAttr(id, attr)
     }
 
+    // ───────────── imagem de tiles e quantidade de metatiles ─────────────
+
+    val primaryMetatileCount: Int get() = primary.metatileCount
+    val secondaryMetatileCount: Int get() = secondary.metatileCount
+
+    fun maxTiles(sec: Boolean) = if (sec) TILES_TOTAL - cfg.primaryTiles else cfg.primaryTiles
+    fun maxMetatiles(sec: Boolean) = if (sec) TILES_TOTAL - cfg.primaryMetatiles else cfg.primaryMetatiles
+
+    /** PNG indexado de 4 bits com os tiles do tileset em 16 colunas, coloridos com a paleta [pal] (como o Export Tiles Image do PC). */
+    fun exportTilesPng(sec: Boolean, pal: Int): ByteArray {
+        val ts = if (sec) secondary else primary
+        val n = ts.tileCount
+        val rows = maxOf(1, (n + TILE_COLS - 1) / TILE_COLS)
+        val w = TILE_COLS * 8
+        val idx = ByteArray(w * rows * 8)
+        for (t in 0 until n) {
+            val ox = (t % TILE_COLS) * 8
+            val oy = (t / TILE_COLS) * 8
+            for (y in 0 until 8) for (x in 0 until 8) idx[(oy + y) * w + ox + x] = ts.pixel(t, x, y).toByte()
+        }
+        val pl = palette(pal and 15)
+        return encodePng4(w, rows * 8, idx, IntArray(16) { pl[it] and 0xFFFFFF })
+    }
+
+    /** Troca a imagem de tiles do tileset (índices acima de 15 viram índice % 16, como o PC). Devolve o erro, ou null se deu certo. */
+    fun importTiles(sec: Boolean, img: OwIndexed): String? {
+        val who = if (sec) "secundário" else "primário"
+        if (img.w <= 0 || img.h <= 0 || img.w % 8 != 0 || img.h % 8 != 0) {
+            return "As dimensões da imagem (${img.w}×${img.h}) são inválidas. Precisam ser múltiplos de 8 px."
+        }
+        if (img.w % 2 != 0) return "A largura da imagem precisa ser par."
+        val total = (img.w / 8) * (img.h / 8)
+        val max = maxTiles(sec)
+        if (total > max) return "O máximo de tiles no tileset $who é $max, mas a imagem tem $total."
+        val px = IntArray(img.idx.size) { img.idx[it] and 0xF }
+        val plte = IntArray(16) { img.pal.getOrElse(it) { 0 } }
+        if (sec) {
+            secondary = secondary.withTiles(img.w, img.h, px, plte)
+            tilesChangedS = true
+        } else {
+            primary = primary.withTiles(img.w, img.h, px, plte)
+            tilesChangedP = true
+        }
+        renderer = MapRenderer(cfg, primary, secondary)
+        structDirty = true
+        return null
+    }
+
+    /**
+     * Muda a quantidade de metatiles de cada tileset (novos vêm zerados; os cortados somem).
+     * Os ids mudam de validade, então o desfazer/refazer é zerado.
+     */
+    fun resizeMetatiles(newP: Int, newS: Int) {
+        val np = newP.coerceIn(1, maxMetatiles(false))
+        val ns = newS.coerceIn(1, maxMetatiles(true))
+        if (np == primary.metatileCount && ns == secondary.metatileCount) return
+        val tpm = cfg.tilesPerMetatile
+        primary = primary.withMetatiles(primary.metatiles.copyOf(np * tpm))
+        secondary = secondary.withMetatiles(secondary.metatiles.copyOf(ns * tpm))
+        attrP = attrP.copyOf(np * masks.bytes)
+        attrS = attrS.copyOf(ns * masks.bytes)
+        renderer = MapRenderer(cfg, primary, secondary)
+        undoStack.clear()
+        redoStack.clear()
+        savedSize = 0
+        structDirty = true
+    }
+
+    private fun tilesPng(ts: Tileset, sec: Boolean): ByteArray {
+        val pl = if (ts.tilesPlte.isNotEmpty()) IntArray(16) { ts.tilesPlte.getOrElse(it) { 0 } } else palette(if (sec) cfg.primaryPals else 0)
+        return encodePng4(ts.tilesW, ts.tilesH, ts.indexBytes(), pl)
+    }
+
     // ───────────── gravação ─────────────
 
     private fun u16(a: IntArray): ByteArray {
@@ -405,6 +545,8 @@ class TilesetEditorData(
 
     /** Grava metatiles.bin e metatile_attributes.bin dos tilesets que mudaram, e os rótulos em metatile_labels.h. */
     fun save(f: ProjectStore, loader: TilesetLoader) {
+        if (tilesChangedP) f.writeBytes(loader.tilesPath(primaryLabel, false), tilesPng(primary, false))
+        if (tilesChangedS) f.writeBytes(loader.tilesPath(secondaryLabel, true), tilesPng(secondary, true))
         if (!primary.metatiles.contentEquals(origMetaP)) f.writeBytes(loader.metatilesPath(primaryLabel, false), u16(primary.metatiles))
         if (!secondary.metatiles.contentEquals(origMetaS)) f.writeBytes(loader.metatilesPath(secondaryLabel, true), u16(secondary.metatiles))
         if (!attrP.contentEquals(origAttrP)) f.writeBytes(loader.attributesPath(primaryLabel, false), attrP)
@@ -422,6 +564,9 @@ class TilesetEditorData(
         origAttrS = attrS.copyOf()
         origLabels = HashMap(labels)
         savedSize = undoStack.size
+        tilesChangedP = false
+        tilesChangedS = false
+        structDirty = false
     }
 
     /** Troca, remove ou cria a linha #define do rótulo do metatile [id], sem mexer no resto do arquivo. */

@@ -174,9 +174,17 @@ class Tileset(
     val palettes: List<IntArray?>,
     val metatiles: IntArray,
     val tilesPerMetatile: Int,
+    /** Paleta (PLTE) do tiles.png, 0xRRGGBB; vazia se não houver. Mantida ao regravar a imagem, como o PC. */
+    val tilesPlte: IntArray = IntArray(0),
 ) {
     /** Cópia que divide os pixels e paletas, mas tem a própria lista de metatiles (para o editor mexer sem afetar o cache). */
-    fun withMetatiles(m: IntArray) = Tileset(label, tilesW, tilesH, tilePx, palettes, m, tilesPerMetatile)
+    fun withMetatiles(m: IntArray) = Tileset(label, tilesW, tilesH, tilePx, palettes, m, tilesPerMetatile, tilesPlte)
+
+    /** Cópia com outra imagem de tiles (índices 0..15, [w]×[h] px) e a mesma lista de metatiles. */
+    fun withTiles(w: Int, h: Int, px: IntArray, plte: IntArray) = Tileset(label, w, h, px, palettes, metatiles, tilesPerMetatile, plte)
+
+    /** Índice de cor (0..15) de cada pixel do tiles.png, para gravar a imagem. */
+    fun indexBytes() = ByteArray(tilePx.size) { (tilePx[it] and 0xF).toByte() }
 
     val metatileCount: Int get() = metatiles.size / tilesPerMetatile
     val tileCount: Int get() = (tilesW / 8) * (tilesH / 8)
@@ -256,7 +264,7 @@ class TilesetLoader(private val files: ProjectFiles, private val cfg: ProjectCfg
         }
 
         val pals = palFiles.map { p -> files.readText(p)?.let(::jasc) }
-        return Tileset(label, png.w, png.h, png.idx, pals, meta, tpm)
+        return Tileset(label, png.w, png.h, png.idx, pals, meta, tpm, png.pal)
     }
 
     private fun member(label: String, name: String): String? {
@@ -275,6 +283,10 @@ class TilesetLoader(private val files: ProjectFiles, private val cfg: ProjectCfg
     /** Caminho do metatile_attributes.bin do tileset. */
     fun attributesPath(label: String, secondary: Boolean): String =
         member(label, "metatileAttributes")?.let { incbin(metatilesH, it) } ?: (dirOf(label, secondary) + "/metatile_attributes.bin")
+
+    /** Caminho do tiles.png do tileset. */
+    fun tilesPath(label: String, secondary: Boolean): String =
+        member(label, "tiles")?.let { incbin(graphics, it) }?.let { swapExt(it, "png") } ?: (dirOf(label, secondary) + "/tiles.png")
 
     /** metatile_attributes.bin do tileset (bytes crus), ou null se não achar. */
     fun attributes(label: String, secondary: Boolean): ByteArray? = files.readBytes(attributesPath(label, secondary))

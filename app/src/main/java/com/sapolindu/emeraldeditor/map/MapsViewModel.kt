@@ -4,6 +4,7 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
+import com.sapolindu.emeraldeditor.ow.decodeIndexedPng
 import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -1970,6 +1971,49 @@ class MapsViewModel(app: Application) : AndroidViewModel(app) {
                 toast("Erro ao salvar: ${e.message}")
             }
             tsSaving = false
+        }
+    }
+
+    /** Importa um PNG indexado como imagem de tiles do tileset primário/secundário (só grava ao Salvar). */
+    fun importTilesetTiles(sec: Boolean, uri: Uri, onDone: () -> Unit) {
+        val d = tsData ?: return
+        viewModelScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                }
+                val img = bytes?.let { decodeIndexedPng(it) }
+                if (img == null) {
+                    toast("A imagem precisa ser um PNG indexado (com paleta) e sem entrelaçamento.")
+                    return@launch
+                }
+                val err = d.importTiles(sec, img)
+                if (err != null) toast(err) else { toast("Tiles importados. Salve para gravar no projeto."); onDone() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Erro ao importar: ${e.message}")
+            }
+        }
+    }
+
+    /** Exporta os tiles do tileset como PNG indexado de 4 bits, com a paleta [pal]. */
+    fun exportTilesetTiles(sec: Boolean, pal: Int, out: Uri) {
+        val d = tsData ?: return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val bytes = d.exportTilesPng(sec, pal)
+                    val st = getApplication<Application>().contentResolver.openOutputStream(out, "wt")
+                        ?: throw MapLoadException("Não consegui gravar a imagem.")
+                    st.use { it.write(bytes) }
+                }
+                toast("Tiles exportados.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Erro ao exportar: ${e.message}")
+            }
         }
     }
 
